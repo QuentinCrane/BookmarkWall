@@ -224,6 +224,21 @@
     return meta;
   }
 
+  function extractAiPageContext(html, baseUrl = '', options = {}) {
+    const source = String(html || '').slice(0, Number(options.maxHtmlLength || 750000));
+    const meta = extractPosterMeta(source, baseUrl);
+    const bodyText = decodeHtmlEntities(source
+      .replace(/<(script|style|noscript|svg|canvas|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<!--([\s\S]*?)-->/g, ' ')
+      .replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      description: meta.description.slice(0, Number(options.maxDescriptionLength || 600)),
+      bodySummary: bodyText.slice(0, Number(options.maxBodyLength || 4000))
+    };
+  }
+
   function chunk(array, size) {
     const out = [];
     for (let i = 0; i < array.length; i += size) out.push(array.slice(i, i + size));
@@ -246,6 +261,7 @@
     absoluteUrl,
     decodeHtmlEntities,
     extractPosterMeta,
+    extractAiPageContext,
     chunk
   };
 });

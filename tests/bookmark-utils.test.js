@@ -86,6 +86,16 @@ test('extracts poster metadata from og tags and resolves relative URLs', () => {
   assert.strictEqual(meta.imageUrl, 'https://cn.vuejs.org/images/social.png');
 });
 
+test('extracts bounded AI page context without scripts or markup', () => {
+  const context = utils.extractAiPageContext(`
+    <html><head><meta name="description" content="A concise page description"></head>
+    <body><script>secretToken = 'do-not-send'</script><main><h1>Readable heading</h1><p>Useful article body.</p></main></body></html>
+  `, 'https://example.com', { maxBodyLength: 200 });
+  assert.strictEqual(context.description, 'A concise page description');
+  assert(context.bodySummary.includes('Readable heading Useful article body.'));
+  assert(!context.bodySummary.includes('secretToken'));
+});
+
 test('chunks arrays for batch AI preprocessing', () => {
   assert.deepStrictEqual(utils.chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
 });

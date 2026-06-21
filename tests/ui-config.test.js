@@ -57,6 +57,11 @@ ok(html.includes('id="posterAspectSelect"'), 'toolbar exposes landscape/portrait
 ok(html.includes('id="languageSelect"') && html.includes('id="settingsLanguageSelect"'), 'UI exposes Chinese/English language controls');
 ok(app.includes("language: 'zh-CN'"), 'default UI language is Chinese');
 ok(html.includes('id="saveAndRunAiBtn"'), 'AI settings include a clear save-and-start action');
+ok(html.includes('id="sendBody"') && !html.includes('网页正文摘要（后续）'), 'AI settings expose optional page-body context without a placeholder');
+ok(html.includes('id="allowCreateFolder"') && !html.includes('允许建议新建文件夹（后续）'), 'AI settings expose AI-created folder suggestions');
+ok(html.includes('id="applyThreshold"'), 'AI settings expose the high-confidence apply threshold');
+ok(app.includes('prepareAiBookmarkPayload') && app.includes('fetchAiPageContext'), 'AI pipeline prepares opt-in page context');
+ok(app.includes('applySelectedAiRecommendations'), 'AI selected-apply action has its own implementation');
 ok(css.includes('.onboarding-columns') && css.includes('repeat(3,minmax(0,1fr))'), 'onboarding has the new three-column reference layout style');
 ok(css.includes('--body-h:46px'), 'large poster card uses compact fixed height');
 

@@ -385,12 +385,13 @@
           </section>
           <details class="settings-details" open>
             <summary><span>发送给 AI 的内容</span><small>默认只发送整理所需的书签信息</small></summary>
-            <div class="check-grid"><label><input type="checkbox" checked disabled> 书签标题（必选）</label><label><input type="checkbox" checked disabled> 域名（必选）</label><label><input type="checkbox" checked disabled> URL 路径（必选）</label><label><input type="checkbox" checked disabled> 当前文件夹（必选）</label><label><input type="checkbox" checked disabled> 已有文件夹列表（必选）</label><label><input id="sendMeta" type="checkbox"> 网页 meta description</label><label title="后续版本实现"><input id="sendBody" type="checkbox" disabled> 网页正文摘要（后续）</label></div>
+            <div class="check-grid"><label><input type="checkbox" checked disabled> 书签标题（必选）</label><label><input type="checkbox" checked disabled> 域名（必选）</label><label><input type="checkbox" checked disabled> URL 路径（必选）</label><label><input type="checkbox" checked disabled> 当前文件夹（必选）</label><label><input type="checkbox" checked disabled> 已有文件夹列表（必选）</label><label><input id="sendMeta" type="checkbox"> 网页 meta description</label><label><input id="sendBody" type="checkbox"> 网页正文摘要（最多 4000 字符）</label></div>
           </details>
           <details class="settings-details" open>
             <summary><span>应用规则</span><small>建议先确认，再批量应用</small></summary>
-            <div class="check-grid"><label><input id="allowRename" type="checkbox"> 允许应用标题优化</label><label title="后续版本实现"><input id="allowCreateFolder" type="checkbox" disabled> 允许建议新建文件夹（后续）</label><label><input type="checkbox" checked disabled> 应用前二次确认</label><label><input type="checkbox" checked disabled> 应用后可撤销</label></div>
+            <div class="check-grid"><label><input id="allowRename" type="checkbox"> 允许应用标题优化</label><label><input id="allowCreateFolder" type="checkbox"> 无合适分类时允许新建文件夹</label><label><input type="checkbox" checked disabled> 应用前二次确认</label><label><input type="checkbox" checked disabled> 应用后可撤销</label></div>
             <label class="range-label">最低显示置信度 <input id="minConfidence" type="number" min="0" max="100" value="70">%</label>
+            <label class="range-label">高置信度批量应用阈值 <input id="applyThreshold" type="number" min="0" max="100" value="85">%</label>
           </details>
           <div class="actions-row"><button id="testAiBtn" class="ghost">测试连接</button><button id="saveSettingsBtn" class="primary">保存设置</button><button id="saveAndRunAiBtn" class="primary ai-run-now">保存并开始预整理</button><span id="testResult" class="test-result"></span></div>
           <p class="privacy-note">API Key 只保存在浏览器本地。真实服务商会收到你主动选择范围内的书签信息。</p>
