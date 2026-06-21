@@ -347,7 +347,7 @@
                   <span id="failedPosterCount" class="section-badge">暂无失败</span>
                 </div>
                 <div class="failed-repair-row">
-                  <div><b>兼容补拍失败项</b><small>临时使用窗口截图、低并发和更长等待，完成后恢复当前预设</small></div>
+                  <div><b>逐级补拍失败项</b><small>先以低并发重试 CDP，再切换兼容窗口；仍失败时会新建干净窗口并延长等待</small></div>
                   <button type="button" id="repairFailedPostersBtn" class="primary"><span data-icon="refresh"></span> 一键补拍失败海报</button>
                 </div>
               </section>

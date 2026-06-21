@@ -1,0 +1,80 @@
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+
+function loadApp() {
+  const sandbox = {
+    chrome: { runtime: {} },
+    console,
+    URL,
+    Blob,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: clearTimeout,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      createElement: () => ({})
+    },
+    window: {},
+    screen: { availWidth: 1440, availHeight: 900 },
+    BookmarkUtils: {}
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  return sandbox.window.App;
+}
+
+async function testRepairUsesFreshWindowAfterTransientFailures() {
+  const app = loadApp();
+  const calls = [];
+  let currentTemp = null;
+  let nextWindowId = 1;
+
+  app.settings = { thumbnails: { captureDelay: 3200, captureTimeout: 30000 } };
+  app.canUseDebuggerScreenshot = () => true;
+  app.captureBookmarkByDebugger = async () => {
+    calls.push('cdp');
+    throw new Error('debugger busy');
+  };
+  app.captureBookmarkInWindow = async (windowId, tabId, url, overrides) => {
+    calls.push(`window:${windowId}:${overrides.captureDelay || 3200}`);
+    return windowId === 1 ? 'invalid-first-window' : 'valid-fresh-window';
+  };
+  app.validateCapturedPosterResult = async (result) => {
+    if (result.dataUrl.startsWith('invalid')) throw new Error('blank screenshot');
+    return result;
+  };
+
+  const createTemp = async () => {
+    currentTemp = { windowId: nextWindowId, tabId: nextWindowId + 100 };
+    nextWindowId += 1;
+    return currentTemp;
+  };
+  const discardTemp = async () => {
+    calls.push(`discard:${currentTemp.windowId}`);
+    currentTemp = null;
+  };
+
+  const result = await app.captureBookmarkWithRepairLadder(
+    { url: 'https://example.com' },
+    () => currentTemp,
+    createTemp,
+    discardTemp
+  );
+
+  assert.strictEqual(result.dataUrl, 'valid-fresh-window');
+  assert.strictEqual(result.engine, 'window');
+  assert.deepStrictEqual(calls, ['cdp', 'window:1:3200', 'discard:1', 'window:2:4800']);
+  console.log('✓ failed screenshots retry CDP, then a compatibility window, then a fresh window');
+}
+
+testRepairUsesFreshWindowAfterTransientFailures()
+  .then(() => console.log('Screenshot recovery tests passed.'))
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

@@ -1608,10 +1608,10 @@ const App = {
     }
     const limit = this.posterLimitForBatch(this.settings.thumbnails?.backgroundLimit, POSTER_SESSION_LIMIT, targets.length);
     const repairSettings = {
-      screenshotStrategy: 'quiet-window',
+      screenshotStrategy: 'repair-ladder',
       concurrent: Math.min(2, Math.max(1, targets.length)),
-      captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 1800), 2600),
-      captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 18000), 24000),
+      captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 1800), 3200),
+      captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 18000), 30000),
       captureWidth: 1365,
       captureHeight: 768,
       cropMode: 'top',
@@ -1758,13 +1758,14 @@ const App = {
               const temp = await this.createCaptureWindow();
               workerTemps.set(workerId, temp);
               return temp;
+            },
+            async () => {
+              const temp = workerTemps.get(workerId);
+              workerTemps.delete(workerId);
+              if (temp?.windowId != null) await this.removeWindowSafe(temp.windowId);
             }
           );
-          if (!result?.dataUrl) throw new Error('未获取到截图');
-          const quality = await inspectPosterImageQuality(result.dataUrl);
-          if (quality.stripLike) {
-            throw new Error(`截图内容过于空白或呈条状（white=${Math.round(quality.whiteRatio * 100)}%，nonBg=${Math.round(quality.nonBgRatio * 100)}%），已自动改用海报封面`);
-          }
+          await this.validateCapturedPosterResult(result);
           await this.saveThumbnailForBookmark(bookmark, result.dataUrl, result.source || 'screenshot');
           this.posterStats.success += 1;
           this.posterStats.screenshot += 1;
@@ -1818,6 +1819,7 @@ const App = {
 
   describeCaptureStep(strategy) {
     if (strategy === 'debugger-cdp') return '正在后台用增强 CDP 模式渲染并截图';
+    if (strategy === 'repair-ladder') return '正在用 CDP 重试与全新兼容窗口逐级补拍';
     if (strategy === 'quiet-window') return '正在用临时截图窗口加载网页';
     return '正在当前窗口创建截图标签页';
   },
@@ -1825,10 +1827,14 @@ const App = {
   captureConcurrencyForStrategy(strategy, requestedConcurrency, total) {
     const base = Math.min(clampConcurrency(requestedConcurrency || 1), Math.max(1, total || 1));
     if (strategy === 'active-tabs') return 1;
+    if (strategy === 'repair-ladder') return Math.min(2, base);
     return base;
   },
 
-  async captureBookmarkWithStrategy(bookmark, strategy, getTemp, createTemp) {
+  async captureBookmarkWithStrategy(bookmark, strategy, getTemp, createTemp, discardTemp) {
+    if (strategy === 'repair-ladder') {
+      return this.captureBookmarkWithRepairLadder(bookmark, getTemp, createTemp, discardTemp);
+    }
     if (strategy === 'debugger-cdp') {
       if (!this.canUseDebuggerScreenshot()) {
         throw new Error('当前浏览器不支持 Debugger/CDP 截图，已改用降级封面');
@@ -1848,6 +1854,62 @@ const App = {
     const temp = getTemp?.() || await createTemp();
     const dataUrl = await this.captureBookmarkInWindow(temp.windowId, temp.tabId, bookmark.url);
     return { dataUrl, engine: 'window', source: 'screenshot' };
+  },
+
+  async validateCapturedPosterResult(result) {
+    if (!result?.dataUrl) throw new Error('未获取到截图');
+    if (result.posterQuality) return result;
+    const quality = await inspectPosterImageQuality(result.dataUrl);
+    if (quality.stripLike) {
+      throw new Error(`截图内容过于空白或呈条状（white=${Math.round(quality.whiteRatio * 100)}%，nonBg=${Math.round(quality.nonBgRatio * 100)}%）`);
+    }
+    result.posterQuality = quality;
+    return result;
+  },
+
+  async captureBookmarkWithRepairLadder(bookmark, getTemp, createTemp, discardTemp) {
+    const failures = [];
+    const attempt = async (label, task) => {
+      try {
+        return await this.validateCapturedPosterResult(await task());
+      } catch (error) {
+        failures.push(`${label}: ${error?.message || error}`);
+        return null;
+      }
+    };
+
+    if (this.canUseDebuggerScreenshot()) {
+      const cdp = await attempt('CDP 重试', async () => ({
+        dataUrl: await this.captureBookmarkByDebugger(bookmark.url, {
+          captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 3200), 3200),
+          captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 30000), 30000)
+        }),
+        engine: 'cdp',
+        source: 'screenshot'
+      }));
+      if (cdp) return cdp;
+    }
+
+    const windowAttempt = async (label, overrides = {}) => {
+      const temp = getTemp?.() || await createTemp();
+      return attempt(label, async () => ({
+        dataUrl: await this.captureBookmarkInWindow(temp.windowId, temp.tabId, bookmark.url, overrides),
+        engine: 'window',
+        source: 'screenshot'
+      }));
+    };
+
+    const compatible = await windowAttempt('兼容窗口');
+    if (compatible) return compatible;
+
+    await discardTemp?.();
+    const freshWindow = await windowAttempt('全新兼容窗口', {
+      captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 3200) + 1600, 4800),
+      captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 30000) + 6000, 36000)
+    });
+    if (freshWindow) return freshWindow;
+
+    throw new Error(`补拍链路全部失败：${failures.join('；')}`);
   },
 
   canUseDebuggerScreenshot() {
@@ -1882,11 +1944,11 @@ const App = {
     });
   },
 
-  async captureBookmarkByDebugger(url) {
+  async captureBookmarkByDebugger(url, overrides = {}) {
     if (!this.canUseDebuggerScreenshot()) throw new Error('当前浏览器不支持 Debugger/CDP 截图');
     const viewport = this.captureViewportProfile();
     const quality = Number(this.settings.thumbnails?.captureQuality || 82);
-    const timeout = Number(this.settings.thumbnails?.captureTimeout || 18000);
+    const timeout = Number(overrides.captureTimeout || this.settings.thumbnails?.captureTimeout || 18000);
     const tab = await new Promise((resolve, reject) => {
       chrome.tabs.create({ url: 'about:blank', active: false }, (created) => {
         const err = chrome.runtime?.lastError;
@@ -1921,13 +1983,34 @@ const App = {
       await this.debuggerCommand(debuggee, 'Page.navigate', { url });
       await readyPromise;
       if (this.posterAbort) throw new Error('截图队列已停止');
-      await delay(Number(this.settings.thumbnails?.captureDelay || 1800));
+      await delay(Number(overrides.captureDelay || this.settings.thumbnails?.captureDelay || 1800));
       if (this.posterAbort) throw new Error('截图队列已停止');
       try {
         await this.debuggerCommand(debuggee, 'Runtime.evaluate', {
-          expression: 'try{window.scrollTo(0,0);document.documentElement.style.scrollBehavior="auto";document.body&&(document.body.style.scrollBehavior="auto");}catch(e){}',
-          awaitPromise: false,
-          returnByValue: false
+          expression: `
+            (async () => {
+              try {
+                window.scrollTo(0, 0);
+                document.documentElement.style.scrollBehavior = 'auto';
+                if (document.body) document.body.style.scrollBehavior = 'auto';
+                if (document.fonts?.ready) await Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 1200))]);
+                const visibleImages = [...document.images].filter((img) => {
+                  const rect = img.getBoundingClientRect();
+                  return rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
+                }).slice(0, 32);
+                await Promise.all(visibleImages.map((img) => img.complete ? img.decode?.().catch(() => {}) : new Promise((resolve) => {
+                  const done = () => resolve();
+                  img.addEventListener('load', done, { once: true });
+                  img.addEventListener('error', done, { once: true });
+                  setTimeout(done, 1600);
+                })));
+                await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              } catch (_) {}
+              return true;
+            })()
+          `,
+          awaitPromise: true,
+          returnByValue: true
         });
       } catch (_) {}
       const shot = await this.debuggerCommand(debuggee, 'Page.captureScreenshot', {
@@ -2516,13 +2599,13 @@ const App = {
     return { windowId: win.id, tabId: tab.id };
   },
 
-  async captureBookmarkInWindow(windowId, tabId, url) {
+  async captureBookmarkInWindow(windowId, tabId, url, overrides = {}) {
     if (this.posterAbort) throw new Error('截图队列已停止');
     await this.updateTabUrl(tabId, url);
-    await this.waitForTabComplete(tabId, Number(this.settings.thumbnails?.captureTimeout || 15000));
+    await this.waitForTabComplete(tabId, Number(overrides.captureTimeout || this.settings.thumbnails?.captureTimeout || 15000));
     if (this.posterAbort) throw new Error('截图队列已停止');
     await this.prepareTabForScreenshot(tabId);
-    await delay(Number(this.settings.thumbnails?.captureDelay || 1500));
+    await delay(Number(overrides.captureDelay || this.settings.thumbnails?.captureDelay || 1500));
     if (this.posterAbort) throw new Error('截图队列已停止');
     const img = await this.captureWindowVisibleTab(windowId);
     return await posterizeScreenshot(img, this.posterOptions());
@@ -2552,11 +2635,23 @@ const App = {
       await new Promise((resolve) => {
         chrome.scripting.executeScript({
           target: { tabId },
-          func: () => {
+          func: async () => {
             try {
               window.scrollTo(0, 0);
               document.documentElement.style.scrollBehavior = 'auto';
               document.body && (document.body.style.scrollBehavior = 'auto');
+              if (document.fonts?.ready) await Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 1200))]);
+              const visibleImages = [...document.images].filter((img) => {
+                const rect = img.getBoundingClientRect();
+                return rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
+              }).slice(0, 32);
+              await Promise.all(visibleImages.map((img) => img.complete ? img.decode?.().catch(() => {}) : new Promise((resolve) => {
+                const done = () => resolve();
+                img.addEventListener('load', done, { once: true });
+                img.addEventListener('error', done, { once: true });
+                setTimeout(done, 1600);
+              })));
+              await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             } catch (_) {}
           }
         }, () => resolve());
