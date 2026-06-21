@@ -291,6 +291,7 @@ const App = {
   activeCaptureTabs: new Set(),
   activeCaptureTabGroups: new Set(),
   captureTabGroupsByWindow: new Map(),
+  captureTabGroupTasksByWindow: new Map(),
   autoPosterStarted: false,
   bookmarksLoaded: false,
   firstRunLocked: false,
@@ -2450,6 +2451,21 @@ const App = {
     if (win?.type && win.type !== 'normal') return null;
 
     const windowId = Number(tab.windowId);
+    const previousTask = this.captureTabGroupTasksByWindow.get(windowId) || Promise.resolve();
+    const task = previousTask
+      .catch(() => null)
+      .then(() => this.ensureCaptureTabWorkspaceLocked(tab, windowId, options));
+    this.captureTabGroupTasksByWindow.set(windowId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.captureTabGroupTasksByWindow.get(windowId) === task) {
+        this.captureTabGroupTasksByWindow.delete(windowId);
+      }
+    }
+  },
+
+  async ensureCaptureTabWorkspaceLocked(tab, windowId, options = {}) {
     let groupId = this.captureTabGroupsByWindow.get(windowId);
     if (groupId != null && !(await this.getCaptureTabGroupSafe(groupId))) {
       this.captureTabGroupsByWindow.delete(windowId);
@@ -2652,6 +2668,7 @@ const App = {
     this.activeCaptureTabs.clear();
     this.activeCaptureTabGroups.clear();
     this.captureTabGroupsByWindow.clear();
+    this.captureTabGroupTasksByWindow.clear();
     const jobs = [
       ...windows.map((windowId) => this.removeWindowSafe(windowId)),
       ...tabs.map((tabId) => this.removeTabSafe(tabId))
