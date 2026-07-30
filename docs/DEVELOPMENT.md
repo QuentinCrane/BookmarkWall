@@ -66,8 +66,9 @@ chrome.tabs.captureVisibleTab
 
 ## 权限
 
-`debugger` 权限用于 CDP 截图。由于真实网页截图是核心功能，v0.6.0 默认声明该权限。
-`tabGroups` 权限用于把 CDP 临时标签自动收进折叠的截图工作区，避免批量截图时在标签栏展开大量临时页面。`windows` 能力只在用户主动选择临时窗口补拍时使用。
+`debugger` 权限用于 CDP 截图，当前通过 `optional_permissions` 按需请求，不在安装时强制授予。
+`http://*/*` / `https://*/*` host 访问同样通过 `optional_host_permissions` 按需请求，只在用户生成真实海报或读取公开封面时使用。
+`tabGroups` 权限用于把 CDP 临时标签自动收进折叠的截图工作区，避免批量截图时在标签栏展开大量临时页面。`chrome.windows` 只在用户主动选择临时窗口补拍时使用。
 
 ## 首次使用安全门
 
@@ -90,8 +91,13 @@ chrome.tabs.captureVisibleTab
 ## 测试
 
 ```bash
-npm run check
-npm test
+npm run verify
+```
+
+CI 在 GitHub Actions 中运行同一个命令。打包发布前再运行：
+
+```powershell
+npm run package
 ```
 
 ## v0.6.0 Posterizer 管线

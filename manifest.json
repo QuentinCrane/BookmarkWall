@@ -15,7 +15,9 @@
     "tabGroups",
     "activeTab",
     "scripting",
-    "unlimitedStorage",
+    "unlimitedStorage"
+  ],
+  "optional_permissions": [
     "debugger"
   ],
   "action": {
@@ -31,7 +33,7 @@
     "type": "module"
   },
   "offline_enabled": true,
-  "host_permissions": [
+  "optional_host_permissions": [
     "http://*/*",
     "https://*/*"
   ],

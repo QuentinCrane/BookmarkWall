@@ -13,7 +13,7 @@ BookmarkWall 是一个 Manifest V3 浏览器扩展，用海报墙的方式整理
 - 截图管线：支持增强 CDP 后台截图、手动临时窗口补拍、公开网页封面、本地设计海报兜底
 - 并发控制：截图队列支持 1-63 并发，可停止，并显示进度
 - 可选 AI：支持 OpenAI-Compatible API，默认关闭，建议必须预览确认后才会应用
-- 本地优先：书签、截图缓存、设置和 API Key 保存在本机扩展存储中
+- 本地优先：书签、截图缓存、设置和 API Key 保存在本机扩展存储中，设置导出默认脱敏 API Key
 - 无构建依赖：原生 HTML / CSS / JavaScript，无前端框架和远程运行时依赖
 
 ## 截图
@@ -60,39 +60,38 @@ package.json
 项目不需要构建步骤。修改文件后，在扩展管理页点击刷新即可重新加载。
 
 ```bash
-npm run check
-npm test
+npm run verify
 ```
 
 脚本说明：
 
 - `npm run check`：检查主要 JavaScript 文件语法
 - `npm test`：运行工具函数、Manifest 和 UI 配置相关测试
+- `npm run verify`：依次运行语法检查和全部测试，GitHub Actions 也使用这个命令
+- `npm run package`：生成本地发布 ZIP 到 `dist/`
 
 目录结构：
 
 ```text
-index.html              扩展主页面
-background.js           MV3 service worker，点击扩展图标时打开或切回主页面
-manifest.json           扩展清单和权限声明
-src/app.js              主应用逻辑、截图队列、AI 设置和交互
-src/bookmark-utils.js   书签树处理、URL 归一化和本地推荐工具
-src/styles.css          主界面样式
-assets/                 扩展图标、SVG 图标源文件和首次引导预览图
-docs/                   隐私、开发、测试、发布和设计说明
-tests/                  Node.js 静态测试
+.github/    GitHub issue / PR 模板和 CI workflow
+assets/     扩展图标和首次引导预览图
+docs/       文档索引、结构、开发、测试、隐私、发布和上架材料
+scripts/    本地维护脚本，例如发布 ZIP 打包
+src/        主应用逻辑、工具函数和样式
+tests/      Node.js 自动测试
 ```
+
+完整说明见 [项目结构](docs/PROJECT_STRUCTURE.md)。
 
 ## 打包
 
-可以用 PowerShell 生成本地测试包：
+可以生成本地测试包：
 
 ```powershell
-New-Item -ItemType Directory -Force dist | Out-Null
-Compress-Archive -Force -Path manifest.json,index.html,background.js,src,assets,docs,README.md,LICENSE,package.json -DestinationPath dist/bookmarkwall-0.7.10.zip
+npm run package
 ```
 
-建议不要把 `dist/`、本地调试目录和参考素材提交到 GitHub。发布版本可以通过 GitHub Releases 上传 ZIP。
+输出文件位于 `dist/bookmarkwall-<version>.zip`。建议不要把 `dist/`、本地调试目录和参考素材提交到 GitHub。发布前请参考 [Release Checklist](docs/RELEASE_CHECKLIST.md)。
 
 ## 权限说明
 
@@ -103,8 +102,8 @@ BookmarkWall 申请的权限都用于本地书签整理和海报生成：
 - `tabs` / `activeTab`：创建截图标签页、恢复原标签页、打开或切回主页面，并执行备用截图
 - `tabGroups`：把批量截图临时标签页收进折叠的“BookmarkWall 截图工作区”，减少标签栏干扰
 - `scripting`：截图前滚动页面到顶部，减少截到中间位置的概率
-- `debugger`：通过 Chrome DevTools Protocol 生成真实网页截图
-- `http://*/*` / `https://*/*`：访问用户书签对应网页，用于截图或读取公开封面
+- `debugger`：通过 Chrome DevTools Protocol 生成真实网页截图，按需请求
+- `http://*/*` / `https://*/*`：访问用户书签对应网页，用于截图或读取公开封面，按需请求
 
 更多说明见 [隐私与权限说明](docs/PRIVACY.md) 和 [商店上架材料草案](docs/STORE_LISTING.md)。
 
@@ -115,15 +114,18 @@ BookmarkWall 申请的权限都用于本地书签整理和海报生成：
 - AI 预整理默认关闭，只有用户主动配置并触发时才会发送必要书签信息
 - AI 请求默认只包含标题、域名、URL 路径、当前文件夹和可选目标文件夹列表；网页 meta description 与正文摘要只有在用户单独开启后才会读取并发送
 - AI 可分批处理当前范围的全部书签，结果按置信度预览；用户允许时可在确认应用阶段新建建议文件夹、移动书签和优化标题，整批操作可撤销
-- 用户可以随时导出书签备份、清除截图缓存和清除 AI 推荐记录
+- 用户可以随时导出书签备份、按最近缓存瘦身、清除截图缓存和清除 AI 推荐记录
 
 ## 文档
 
+- [文档索引](docs/README.md)
+- [项目结构](docs/PROJECT_STRUCTURE.md)
 - [开发文档](docs/DEVELOPMENT.md)
 - [测试说明](docs/TESTING.md)
 - [隐私与权限说明](docs/PRIVACY.md)
 - [首次引导与截图授权说明](docs/ONBOARDING_AND_CONSENT.md)
 - [本地兜底海报设计说明](docs/FALLBACK_POSTER_DESIGN.md)
+- [发布检查清单](docs/RELEASE_CHECKLIST.md)
 - [Release Notes](docs/RELEASE_NOTES.md)
 
 ## 贡献

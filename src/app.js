@@ -7,6 +7,7 @@ const MAX_SCREENSHOT_CONCURRENCY = 63;
 const STORAGE_KEY = 'bookmarkPosterWall.settings.v1';
 const AI_KEY = 'bookmarkPosterWall.aiRecommendations.v1';
 const THUMBNAIL_KEY = 'bookmarkPosterWall.thumbnailCache.v1';
+const UNDO_KEY = 'bookmarkPosterWall.undoStack.v1';
 const THUMBNAIL_SCHEMA_VERSION = 'poster-local-design-v7';
 const APP_HISTORY_MARKER = 'bookmark-wall-nav-v1';
 const SETTINGS_TABS = ['basic', 'appearance', 'thumbnail', 'ai', 'data', 'privacy', 'about'];
@@ -17,7 +18,13 @@ const SETTINGS_TABS = ['basic', 'appearance', 'thumbnail', 'ai', 'data', 'privac
 // without prematurely stopping the generation queue.
 const POSTER_SESSION_LIMIT = 300;
 const POSTER_VISIBLE_LIMIT = 300;
+const INITIAL_CARD_RENDER_LIMIT = 72;
+const CARD_RENDER_BATCH_SIZE = 60;
 const SCREENSHOT_RETRY_WINDOW = 1000 * 60 * 60 * 24 * 2;
+const UNDO_TTL_MS = 1000 * 60 * 60 * 24;
+const UNDO_STACK_LIMIT = 3;
+const THUMBNAIL_CACHE_ENTRY_LIMIT = 1600;
+const THUMBNAIL_CACHE_BYTES_LIMIT = 24 * 1024 * 1024;
 const CAPTURE_TAB_GROUP_TITLE = 'BookmarkWall 截图工作区';
 const CAPTURE_TAB_GROUP_COLOR = 'cyan';
 
@@ -320,6 +327,16 @@ const App = {
   folderBookmarkIds: new Map(),
   mainRenderTimer: 0,
   mainRenderFrame: 0,
+  mainRenderToken: 0,
+  mainRenderIdleHandle: 0,
+  viewTransitionTimer: 0,
+  bookmarkRefreshTimer: 0,
+  bookmarkRefreshRunning: false,
+  bookmarkRefreshPending: false,
+  cardElementById: new Map(),
+  renderedBookmarkIds: [],
+  selectionAnchorId: '',
+  modalReturnFocus: new Map(),
   cardMotionTimers: new Map(),
 
   async init() {
@@ -329,14 +346,11 @@ const App = {
     this.sortBy = this.settings.sortBy || 'recent';
     this.aiRecommendations = await StorageAdapter.get(AI_KEY, {});
     this.thumbnailCache = await StorageAdapter.get(THUMBNAIL_KEY, {});
+    this.undoStack = await this.loadPersistedUndoStack();
     await this.migrateThumbnailCache();
     this.bindEvents();
     this.initAppHistory();
-    this.adapter.onChanged(async () => {
-      if (!this.bookmarksLoaded) return;
-      await this.loadBookmarks();
-      this.render();
-    });
+    this.adapter.onChanged(() => this.queueBookmarkRefresh());
     if (this.shouldGateInitialBookmarkRead()) {
       this.firstRunLocked = true;
       this.renderLockedState();
@@ -353,6 +367,8 @@ const App = {
   },
 
   async loadBookmarks() {
+    clearTimeout(this.bookmarkRefreshTimer);
+    this.bookmarkRefreshTimer = 0;
     this.tree = await this.adapter.getTree();
     const flat = BookmarkUtils.flattenTree(this.tree);
     this.bookmarks = flat.bookmarks.map((b) => {
@@ -369,8 +385,36 @@ const App = {
     this.folderCount = BookmarkUtils.folderCounts(this.tree);
     this.folderMap = new Map(this.folders.map((f) => [String(f.id), f]));
     this.rebuildBookmarkIndexes();
+    this.pruneSelectionState();
     this.bookmarksLoaded = true;
     return this.tree;
+  },
+
+  queueBookmarkRefresh(delayMs = 180) {
+    if (!this.bookmarksLoaded) return;
+    clearTimeout(this.bookmarkRefreshTimer);
+    this.bookmarkRefreshTimer = setTimeout(() => this.flushBookmarkRefresh(), Math.max(20, delayMs));
+  },
+
+  async flushBookmarkRefresh() {
+    this.bookmarkRefreshTimer = 0;
+    if (this.bookmarkRefreshRunning) {
+      this.bookmarkRefreshPending = true;
+      return;
+    }
+    this.bookmarkRefreshRunning = true;
+    try {
+      await this.loadBookmarks();
+      this.render();
+    } catch (error) {
+      console.warn('unable to refresh changed bookmarks', error);
+    } finally {
+      this.bookmarkRefreshRunning = false;
+      if (this.bookmarkRefreshPending) {
+        this.bookmarkRefreshPending = false;
+        this.queueBookmarkRefresh(40);
+      }
+    }
   },
 
   rebuildBookmarkIndexes() {
@@ -388,6 +432,11 @@ const App = {
       return ids;
     };
     (this.tree || []).forEach(walk);
+  },
+
+  pruneSelectionState() {
+    this.selectedIds = new Set([...this.selectedIds].filter((id) => this.bookmarkById.has(String(id))));
+    if (this.selectionAnchorId && !this.bookmarkById.has(String(this.selectionAnchorId))) this.selectionAnchorId = '';
   },
 
   shouldGateInitialBookmarkRead() {
@@ -448,8 +497,10 @@ const App = {
   },
 
   bindEvents() {
-    $('#searchInput').addEventListener('input', (e) => { this.query = e.target.value.trim(); const side = $('#sideSearchInput'); if (side && side.value !== e.target.value) side.value = e.target.value; this.queueMainRender(80); });
-    $('#sideSearchInput')?.addEventListener('input', (e) => { this.query = e.target.value.trim(); const top = $('#searchInput'); if (top && top.value !== e.target.value) top.value = e.target.value; this.queueMainRender(80); });
+    $('#searchInput').addEventListener('input', (e) => this.updateSearchQuery(e.target.value, 'top'));
+    $('#sideSearchInput')?.addEventListener('input', (e) => this.updateSearchQuery(e.target.value, 'side'));
+    $('#searchClearBtn')?.addEventListener('click', () => this.clearSearch({ focus: 'top' }));
+    $('#sideSearchClearBtn')?.addEventListener('click', () => this.clearSearch({ focus: 'side' }));
     $$('.smart-item').forEach((item) => item.addEventListener('click', () => this.switchView(item.dataset.view)));
     $('#newFolderBtn')?.addEventListener('click', () => {
       if (!this.bookmarksLoaded && this.shouldGateInitialBookmarkRead()) { this.maybeShowOnboarding(true); return; }
@@ -500,11 +551,36 @@ const App = {
     $('#onboardingSettings')?.addEventListener('click', () => { this.applyOnboardingPosterSettings(); this.finishOnboardingFlow({ openSettings: true }); });
     $('#onboardingExportHtml')?.addEventListener('click', async () => { await this.exportAllBookmarks('html', { source: 'onboarding' }); });
     $('#onboardingExportJson')?.addEventListener('click', async () => { await this.exportAllBookmarks('json', { source: 'onboarding' }); });
-    $('#onboardingGenerate')?.addEventListener('click', () => { if ($('#onboardingAutoPosterConsent')?.checked === false) { this.showToast('请先勾选同意并发生成真实海报'); return; } this.applyOnboardingPosterSettings(); this.grantPosterGenerationConsent(); this.finishOnboardingFlow({ generate: true }); });
+    $('#onboardingGenerate')?.addEventListener('click', async () => {
+      if ($('#onboardingAutoPosterConsent')?.checked === false) {
+        this.showToast('请先勾选同意并发生成真实海报');
+        return;
+      }
+      this.applyOnboardingPosterSettings();
+      // Keep the optional-permission prompt directly in this click handler.
+      const granted = await this.requestScreenshotPermissionsFromUser();
+      if (!granted) {
+        this.showToast('未授予截图所需权限；可再次点击开始生成来重新授权');
+        return;
+      }
+      await this.grantPosterGenerationConsent();
+      await this.finishOnboardingFlow({ generate: true, permissionsReady: true });
+    });
     $('#onboardingConcurrent')?.addEventListener('input', (e) => this.syncConcurrencyInputs(e.target.value, 'onboarding'));
     $('#onboardingConcurrentNumber')?.addEventListener('input', (e) => this.syncConcurrencyInputs(e.target.value, 'onboarding'));
     $('#posterConcurrent')?.addEventListener('input', (e) => this.syncConcurrencyInputs(e.target.value, 'settings'));
     $('#posterConcurrentNumber')?.addEventListener('input', (e) => this.syncConcurrencyInputs(e.target.value, 'settings'));
+    $('#requestScreenshotPermissionBtn')?.addEventListener('click', async () => {
+      const strategy = $('#screenshotStrategy')?.value || this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp';
+      const status = $('#screenshotPermissionStatus');
+      if (status) status.textContent = '正在请求授权…';
+      const granted = await this.requestScreenshotPermissionsFromUser(strategy);
+      if (status) {
+        status.textContent = granted ? '已允许截图和网页访问' : '尚未允许，请再次点击并留意浏览器顶部提示';
+        status.classList.toggle('is-granted', granted);
+      }
+      this.showToast(granted ? '截图授权已完成，现在可以生成真实海报' : '没有检测到截图授权，请留意浏览器顶部的权限确认');
+    });
     $('#helpBtn')?.addEventListener('click', () => this.maybeShowOnboarding(true));
     $('#aiBtn').addEventListener('click', () => this.openAiConfirm('visible'));
     $('#bulkAiBtn').addEventListener('click', () => this.openAiConfirm('selected'));
@@ -517,14 +593,19 @@ const App = {
       const targets = selected.length ? selected : this.getVisibleBookmarks();
       // For a bulk refresh we want to process every visible bookmark rather than a fixed slice.
       const limit = Math.max(POSTER_VISIBLE_LIMIT, targets.length);
-      this.generatePosters(targets.slice(0, limit), { silent: false });
+      this.generatePosters(targets.slice(0, limit), { silent: false, userInitiated: true });
     });
     $('#generateVisiblePostersBtn')?.addEventListener('click', () => { this.closeSettings(); this.generatePostersForVisible(true); });
     $('#generateVisibleThumbsBtn')?.addEventListener('click', () => { this.closeSettings(); this.openThumbnailConfirm('visible'); });
     $('#repairFailedPostersBtn')?.addEventListener('click', async () => {
+      const permissionsReady = await this.requestScreenshotPermissionsFromUser('repair-ladder');
+      if (!permissionsReady) {
+        this.showToast('未授予截图所需权限；请再次点击补拍并允许权限');
+        return;
+      }
       await this.collectAndSaveSettings({ silent: true });
       this.closeSettings();
-      await this.repairFailedPosters('all');
+      await this.repairFailedPosters('all', { permissionsReady: true });
     });
     $('#clearThumbsBtn')?.addEventListener('click', () => this.clearThumbnailCache());
     $('#cancelSelectionBtn').addEventListener('click', () => this.clearSelection());
@@ -547,6 +628,8 @@ const App = {
     $('#exportBtn').addEventListener('click', () => this.exportBackup());
     $('#exportBookmarksHtmlBtn')?.addEventListener('click', () => this.exportAllBookmarks('html', { source: 'settings' }));
     $('#exportBookmarksJsonBtn')?.addEventListener('click', () => this.exportAllBookmarks('json', { source: 'settings' }));
+    $('#openBookmarkManagerBtn')?.addEventListener('click', () => this.openBookmarkManager());
+    $('#pruneThumbnailCacheBtn')?.addEventListener('click', () => this.pruneThumbnailCache({ silent: false }));
     $('#clearAiBtn').addEventListener('click', () => this.clearAiRecommendations());
     $('#refreshBtn').addEventListener('click', async () => {
       if (!this.bookmarksLoaded && this.shouldGateInitialBookmarkRead()) { await this.maybeShowOnboarding(true); return; }
@@ -582,6 +665,7 @@ const App = {
     this.bindThumbnailCustomControls();
     this.bindPosterPresetControls();
     this.enhanceToolbarSelects();
+    this.bindGlobalKeyboardShortcuts();
     this.bindCaptureSurfaceCleanupEvents();
   },
 
@@ -615,10 +699,46 @@ const App = {
     else this.mainRenderTimer = setTimeout(run, 0);
   },
 
+  updateSearchQuery(value, source = '') {
+    const raw = String(value ?? '');
+    this.query = raw.trim();
+    const top = $('#searchInput');
+    const side = $('#sideSearchInput');
+    if (source !== 'top' && top && top.value !== raw) top.value = raw;
+    if (source !== 'side' && side && side.value !== raw) side.value = raw;
+    this.syncSearchControls();
+    this.queueMainRender(80);
+  },
+
+  syncSearchControls() {
+    const active = Boolean(this.query);
+    $('#searchClearBtn')?.toggleAttribute('hidden', !active);
+    $('#sideSearchClearBtn')?.toggleAttribute('hidden', !active);
+  },
+
+  clearSearch(options = {}) {
+    this.query = '';
+    const top = $('#searchInput');
+    const side = $('#sideSearchInput');
+    if (top) top.value = '';
+    if (side) side.value = '';
+    this.syncSearchControls();
+    this.queueMainRender();
+    const target = options.focus === 'side' ? side : top;
+    target?.focus?.();
+  },
+
   bindGridEvents() {
     const grid = $('#grid');
     if (!grid || grid.dataset.gridEventsBound === '1') return;
     grid.dataset.gridEventsBound = '1';
+    grid.addEventListener('error', (event) => {
+      const img = event.target?.closest?.('img.real-favicon[data-fallback-icon]');
+      if (!img || !grid.contains(img)) return;
+      const fallback = img.dataset.fallbackIcon;
+      img.removeAttribute('data-fallback-icon');
+      if (fallback) img.src = fallback;
+    }, true);
     grid.addEventListener('click', (event) => {
       const card = event.target.closest('.poster-card');
       if (!card || !grid.contains(card)) return;
@@ -634,6 +754,17 @@ const App = {
         return;
       }
       this.openEdit(id);
+    });
+    grid.addEventListener('keydown', (event) => {
+      const card = event.target.closest('.poster-card');
+      if (!card || !grid.contains(card) || event.target.closest('button, a, input, select, textarea')) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.openEdit(card.dataset.id);
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        this.toggleSelect(card.dataset.id, event.shiftKey);
+      }
     });
     grid.addEventListener('dblclick', (event) => {
       const card = event.target.closest('.poster-card');
@@ -743,12 +874,47 @@ const App = {
       });
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
-        $$('.custom-select.open').forEach((item) => {
+        const openSelects = $$('.custom-select.open');
+        if (!openSelects.length) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        openSelects.forEach((item) => {
           item.classList.remove('open');
           item.querySelector('.custom-select-trigger')?.setAttribute('aria-expanded', 'false');
         });
       });
     }
+  },
+
+  bindGlobalKeyboardShortcuts() {
+    if (this.globalKeyboardBound) return;
+    this.globalKeyboardBound = true;
+    document.addEventListener('keydown', (event) => {
+      const activeModal = this.getTopModal();
+      if (activeModal) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          this.closeTopModal(activeModal);
+          return;
+        }
+        if (event.key === 'Tab') this.trapModalFocus(event, activeModal);
+        return;
+      }
+      const target = event.target;
+      const editing = target?.matches?.('input, textarea, select, [contenteditable="true"]');
+      const searchShortcut = (event.key === '/' && !editing && !event.ctrlKey && !event.metaKey && !event.altKey)
+        || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k');
+      if (searchShortcut) {
+        event.preventDefault();
+        $('#searchInput')?.focus();
+        return;
+      }
+      if (event.key === 'Escape' && editing && (target === $('#searchInput') || target === $('#sideSearchInput'))) {
+        event.preventDefault();
+        if (this.query) this.clearSearch({ focus: target === $('#sideSearchInput') ? 'side' : 'top' });
+        else target.blur?.();
+      }
+    });
   },
 
   syncToolbarSelects() {
@@ -1101,8 +1267,19 @@ const App = {
       row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
       row.addEventListener('drop', async (e) => {
         e.preventDefault(); row.classList.remove('drop-target');
-        const ids = JSON.parse(e.dataTransfer.getData('application/json') || '[]');
-        await this.moveBookmarks(ids.length ? ids : [...this.selectedIds], row.dataset.id);
+        let ids = [];
+        try {
+          const parsed = JSON.parse(e.dataTransfer?.getData('application/json') || '[]');
+          if (Array.isArray(parsed)) ids = parsed.map(String);
+        } catch (error) {
+          console.warn('unable to parse dragged bookmark ids', error);
+        }
+        const targets = ids.length ? ids : [...this.selectedIds];
+        if (!targets.length) {
+          this.showToast('未识别到可移动的书签');
+          return;
+        }
+        await this.moveBookmarks(targets, row.dataset.id);
       });
     });
     $$('.smart-item').forEach((item) => item.classList.toggle('active', item.dataset.view === this.currentFolderId));
@@ -1133,6 +1310,7 @@ const App = {
     this.expandAncestorsOfFolder(nextId);
     this.currentFolderId = nextId;
     this.selectedIds.clear();
+    this.selectionAnchorId = '';
     this.pendingViewTransition = true;
     if (options.syncHistory !== false) this.syncAppHistory({ view: nextId, modal: this.currentManagedModal() }, { replace: Boolean(options.replaceHistory) });
     this.render();
@@ -1165,6 +1343,7 @@ const App = {
     if (this.mainRenderFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.mainRenderFrame);
     this.mainRenderTimer = 0;
     this.mainRenderFrame = 0;
+    this.cancelProgressiveCardRender();
     if (this.firstRunLocked && !this.bookmarksLoaded) {
       this.renderLockedState();
       return;
@@ -1174,17 +1353,75 @@ const App = {
     $('#currentTitle').textContent = this.translateSmartTitle(current.title);
     $('#currentSub').textContent = this.t('bookmarkCount', { count: list.length });
     const grid = $('#grid');
-    grid.className = `poster-grid ${this.settings.cardSize} ${this.posterAspectClass()}${this.pendingViewTransition ? ' view-switching' : ''}`;
+    const animateViewChange = this.pendingViewTransition;
+    grid.className = `poster-grid ${this.settings.cardSize} ${this.posterAspectClass()}${animateViewChange ? ' view-switching' : ''}`;
     const guide = this.renderThumbnailGuide(list);
-    grid.innerHTML = guide + (list.map((bookmark, index) => this.renderCard(bookmark, index)).join('') || this.renderEmptyState());
+    this.renderedBookmarkIds = list.map((bookmark) => String(bookmark.id));
+    this.cardElementById.clear();
+    const initialCount = Math.min(list.length, INITIAL_CARD_RENDER_LIMIT);
+    const initialCards = list.slice(0, initialCount).map((bookmark, index) => this.renderCard(bookmark, index)).join('');
+    const progress = initialCount < list.length
+      ? `<div class="grid-render-progress" role="status" aria-live="polite"><span>正在加载更多书签</span><small>${initialCount} / ${list.length}</small></div>`
+      : '';
+    grid.innerHTML = guide + (initialCards || this.renderEmptyState()) + progress;
+    this.indexRenderedCards(grid);
+    if (initialCount < list.length) this.scheduleProgressiveCardRender(list, initialCount, this.mainRenderToken);
     this.bindThumbnailGuideEvents();
+    this.bindEmptyStateEvents();
     $('#scopeAll').classList.toggle('active', this.currentFolderId === 'all');
     $('#scopeCurrent').classList.toggle('active', this.currentFolderId !== 'all');
     this.bindCardEvents();
     this.renderBulkBar();
     this.renderAiVisibility();
     this.scheduleVisiblePosterGeneration();
+    clearTimeout(this.viewTransitionTimer);
+    if (animateViewChange) {
+      const renderToken = this.mainRenderToken;
+      this.viewTransitionTimer = setTimeout(() => {
+        if (renderToken === this.mainRenderToken) grid.classList.remove('view-switching');
+      }, 520);
+    }
     this.pendingViewTransition = false;
+  },
+
+  cancelProgressiveCardRender() {
+    this.mainRenderToken += 1;
+    if (this.mainRenderIdleHandle) {
+      if (typeof cancelIdleCallback === 'function') cancelIdleCallback(this.mainRenderIdleHandle);
+      else clearTimeout(this.mainRenderIdleHandle);
+    }
+    this.mainRenderIdleHandle = 0;
+  },
+
+  scheduleProgressiveCardRender(list, startIndex, token) {
+    const run = () => {
+      this.mainRenderIdleHandle = 0;
+      if (token !== this.mainRenderToken) return;
+      const grid = $('#grid');
+      const progress = $('.grid-render-progress', grid);
+      if (!grid || !progress) return;
+      const end = Math.min(list.length, startIndex + CARD_RENDER_BATCH_SIZE);
+      progress.insertAdjacentHTML('beforebegin', list.slice(startIndex, end)
+        .map((bookmark, offset) => this.renderCard(bookmark, startIndex + offset)).join(''));
+      this.indexRenderedCards(grid);
+      const count = $('small', progress);
+      if (count) count.textContent = `${end} / ${list.length}`;
+      if (end >= list.length) {
+        progress.remove();
+        return;
+      }
+      this.scheduleProgressiveCardRender(list, end, token);
+    };
+    if (typeof requestIdleCallback === 'function') {
+      this.mainRenderIdleHandle = requestIdleCallback(run, { timeout: 120 });
+    } else {
+      this.mainRenderIdleHandle = setTimeout(run, 16);
+    }
+  },
+
+  indexRenderedCards(grid = $('#grid')) {
+    if (!grid) return;
+    $$('.poster-card', grid).forEach((card) => this.cardElementById.set(String(card.dataset.id), card));
   },
 
   scheduleVisiblePosterGeneration() {
@@ -1193,15 +1430,13 @@ const App = {
     this.posterScheduleTimer = setTimeout(() => {
       // Identify all visible bookmarks that still need a poster.
       const candidates = this.getVisibleBookmarks().filter((b) => this.needsPosterGeneration(b));
-      // Determine how many posters to process.  Respect the configured limit,
-      // but never cap below the number of candidates so that all visible bookmarks are
-      // eventually processed. This avoids only generating posters for a small
-      // portion of a large bookmark collection.
-      const configured = Number(this.settings.thumbnails?.visibleLimit || POSTER_VISIBLE_LIMIT);
-      const limit = Math.max(configured, candidates.length);
+      // Automatic work stays bounded so a large library does not create one huge,
+      // hard-to-stop screenshot session. Completion re-renders the wall and schedules
+      // the next batch until all visible candidates are processed.
+      const limit = this.automaticPosterLimit(this.settings.thumbnails?.visibleLimit, POSTER_VISIBLE_LIMIT, candidates.length);
       const missing = candidates.slice(0, limit);
       if (missing.length) {
-        this.generatePosters(missing, { silent: true, reason: 'visible-auto' });
+        this.generatePosters(missing, { silent: true, reason: 'visible-auto', userInitiated: false });
       }
     }, 1200);
   },
@@ -1282,9 +1517,9 @@ const App = {
         this.showToast('请先在引导页确认允许生成真实海报');
         return;
       }
-      this.generatePostersForVisible(true);
+      this.generatePostersForVisible(true, { userInitiated: true });
     });
-    $('#guideRepairFailedPosters')?.addEventListener('click', () => this.repairFailedPosters('all'));
+    $('#guideRepairFailedPosters')?.addEventListener('click', () => this.repairFailedPosters('all', { userInitiated: true }));
     $('#guideStopPosters')?.addEventListener('click', () => this.stopPosterGeneration('正在停止海报生成队列，并关闭临时截图窗口'));
     $('#guideLearnThumbs')?.addEventListener('click', () => this.maybeShowOnboarding(true));
   },
@@ -1355,7 +1590,7 @@ const App = {
       this.openSettings({ tab: 'thumbnail' });
     }
     if (options.generate) {
-      await this.generatePostersForVisible(true);
+      await this.generatePostersForVisible(true, { permissionsReady: options.permissionsReady === true });
     }
   },
 
@@ -1452,12 +1687,12 @@ const App = {
       : this.renderLocalCover(bookmark, domain, failure.badge);
     const localIcon = localBookmarkIconDataUri(domain || bookmark.title || 'bookmark');
     const realIcon = siteFaviconUrl(bookmark.url) || localIcon;
-    return `<article class="poster-card ${selected ? 'selected' : ''} ${failure.failed ? 'shot-failed' : ''}" draggable="true" data-id="${escapeHtml(bookmark.id)}" style="--stagger:${Math.min(index, 18)}">
+    return `<article class="poster-card ${selected ? 'selected' : ''} ${failure.failed ? 'shot-failed' : ''}" draggable="true" tabindex="0" aria-label="${escapeAttr(bookmark.title || this.t('unnamedBookmark'))}" data-id="${escapeHtml(bookmark.id)}" style="--stagger:${Math.min(index, 18)}">
       ${poster}
       <div class="card-body">
         <div class="card-head">
-          <button class="select-dot ${selected ? 'on' : ''}" aria-label="选择书签">${selected ? '✓' : ''}</button>
-          <div class="title-line"><img class="favicon real-favicon" src="${escapeAttr(realIcon)}" data-fallback-icon="${escapeAttr(localIcon)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src=this.dataset.fallbackIcon;"><strong>${escapeHtml(shorten(bookmark.title || this.t('unnamedBookmark'), 44))}</strong></div>
+          <button class="select-dot ${selected ? 'on' : ''}" aria-pressed="${selected}" aria-label="${selected ? '取消选择书签' : '选择书签'}">${selected ? '✓' : ''}</button>
+          <div class="title-line"><img class="favicon real-favicon" src="${escapeAttr(realIcon)}" data-fallback-icon="${escapeAttr(localIcon)}" alt="" loading="lazy" referrerpolicy="no-referrer"><strong>${escapeHtml(shorten(bookmark.title || this.t('unnamedBookmark'), 44))}</strong></div>
           <button class="card-menu" aria-label="更多操作">•••</button>
         </div>
         <div class="domain-line">${escapeHtml(domain)}</div>
@@ -1545,6 +1780,8 @@ const App = {
     if (this.thumbnailCacheSavePromise) await this.thumbnailCacheSavePromise;
     if (!this.thumbnailCacheDirty) return;
     this.thumbnailCacheDirty = false;
+    const pruned = this.pruneThumbnailCacheEntries(this.thumbnailCache);
+    if (pruned.removed) this.thumbnailCache = pruned.cache;
     this.thumbnailCacheSavePromise = StorageAdapter.set(THUMBNAIL_KEY, this.thumbnailCache)
       .finally(() => { this.thumbnailCacheSavePromise = null; });
     await this.thumbnailCacheSavePromise;
@@ -1567,6 +1804,12 @@ const App = {
     return Math.max(Number.isFinite(requested) ? requested : fallback, count || 0);
   },
 
+  automaticPosterLimit(configured, fallback, count) {
+    const requested = Number(configured || fallback);
+    const safeLimit = Math.max(1, Number.isFinite(requested) ? requested : fallback);
+    return Math.min(safeLimit, Math.max(0, Number(count || 0)));
+  },
+
   async kickoffAutoPosters(reason = 'manual') {
     // Guard every automatic entry point with explicit user consent.
     if (!this.hasPosterGenerationConsent()) return;
@@ -1575,11 +1818,11 @@ const App = {
     if (this.settings.thumbnails?.autoGenerate === false) return;
     const list = this.getVisibleBookmarks().filter((b) => this.needsPosterGeneration(b));
     if (!list.length) return;
-    const limit = this.posterLimitForBatch(this.settings.thumbnails?.backgroundLimit, POSTER_SESSION_LIMIT, list.length);
-    await this.generatePosters(list.slice(0, limit), { silent: true, reason });
+    const limit = this.automaticPosterLimit(this.settings.thumbnails?.backgroundLimit, POSTER_SESSION_LIMIT, list.length);
+    await this.generatePosters(list.slice(0, limit), { silent: true, reason, userInitiated: false });
   },
 
-  async generatePostersForVisible(force = false) {
+  async generatePostersForVisible(force = false, options = {}) {
     if (!this.hasPosterGenerationConsent()) {
       await this.maybeShowOnboarding(true);
       this.showToast('请先阅读引导并点击“开始生成真实海报”，确认后才会并发截图');
@@ -1588,10 +1831,15 @@ const App = {
     const list = this.getVisibleBookmarks().filter((b) => b.url && (force || this.needsPosterGeneration(b)));
     if (!list.length) { this.showToast('当前海报墙已经有真实截图或无需重新生成'); return; }
     const limit = this.posterLimitForBatch(this.settings.thumbnails?.visibleLimit, POSTER_VISIBLE_LIMIT, list.length);
-    await this.generatePosters(list.slice(0, limit), { silent: false, reason: 'manual-visible', forceScreenshot: true });
+    await this.generatePosters(list.slice(0, limit), {
+      silent: false,
+      reason: 'manual-visible',
+      forceScreenshot: true,
+      userInitiated: options.permissionsReady !== true
+    });
   },
 
-  async repairFailedPosters(scope = 'all') {
+  async repairFailedPosters(scope = 'all', options = {}) {
     if (!this.hasPosterGenerationConsent()) {
       await this.maybeShowOnboarding(true);
       this.showToast('请先阅读引导并确认允许生成真实海报');
@@ -1621,7 +1869,12 @@ const App = {
     };
     this.showToast(`开始补拍 ${targets.length} 个失败海报`);
     await this.withTemporaryThumbnailSettings(repairSettings, async () => {
-      await this.generateScreenshotPosters(targets.slice(0, limit), { silent: false, reason: 'repair-failed', forceScreenshot: true });
+      await this.generateScreenshotPosters(targets.slice(0, limit), {
+        silent: false,
+        reason: 'repair-failed',
+        forceScreenshot: true,
+        userInitiated: options.permissionsReady !== true && options.userInitiated === true
+      });
     });
     const remaining = this.getFailedPosterBookmarks(scope).length;
     this.showToast(remaining ? `补拍完成，仍有 ${remaining} 个需要稍后再试` : '失败海报已全部补拍完成');
@@ -1649,6 +1902,17 @@ const App = {
     const targets = (bookmarks || []).filter((b) => b?.url && /^https?:/i.test(b.url));
     if (!targets.length || this.posterQueueRunning) return;
     const mode = this.settings.thumbnails?.generationMode || 'screenshot-first';
+    if (options.userInitiated === true) {
+      const strategy = mode === 'og-first' ? 'og-first' : (this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp');
+      // This must run before the first await in the capture pipeline, otherwise
+      // Chrome treats the optional-permission request as an automatic request.
+      const granted = await this.requestScreenshotPermissionsFromUser(strategy);
+      if (!granted) {
+        this.showToast('未授予截图所需权限，本次未开始生成；请再次点击生成并允许权限');
+        return;
+      }
+      options = { ...options, userInitiated: false, permissionsReady: true };
+    }
     if (mode === 'og-first' || !this.canUseScreenshotApi()) {
       await this.generateMetaPosters(targets, options);
       return;
@@ -1680,6 +1944,16 @@ const App = {
     this.resetPosterHudState();
     this.posterStats = { done: 0, total: bookmarks.length, success: 0, failed: 0, screenshot: 0, fallback: 0 };
     this.renderMain();
+    if (this.settings.thumbnails?.askPermission !== false) {
+      const granted = await this.ensureScreenshotPermissions({ userInitiated: options.userInitiated === true, strategy: 'og-first' });
+      if (!granted) {
+        this.posterQueueRunning = false;
+        this.posterAbort = false;
+        this.renderMain();
+        this.showToast('未授予网页访问权限，已停止网页封面生成');
+        return;
+      }
+    }
     const concurrent = clampConcurrency(this.settings.thumbnails?.concurrent || 4);
     let cursor = 0;
     const worker = async () => {
@@ -1724,6 +1998,15 @@ const App = {
     if (!bookmarks?.length || this.posterQueueRunning) return;
     const targets = bookmarks.filter((b) => b?.url && /^https?:/i.test(b.url));
     if (!targets.length) return;
+    const strategy = this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp';
+    if (options.userInitiated === true) {
+      const granted = await this.requestScreenshotPermissionsFromUser(strategy);
+      if (!granted) {
+        this.showToast('未授予截图所需权限，本次未开始生成；请再次点击生成并允许权限');
+        return;
+      }
+      options = { ...options, userInitiated: false, permissionsReady: true };
+    }
     this.posterQueueRunning = true;
     this.posterAbort = false;
     this.resetPosterHudState();
@@ -1732,9 +2015,9 @@ const App = {
     if (!options.silent) this.showScreenshotProgressModal(targets.length);
     let originalTab = null;
     const workerTemps = new Map();
-    const strategy = this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp';
     const requestedConcurrency = clampConcurrency(this.settings.thumbnails?.concurrent || 4);
     const concurrency = this.captureConcurrencyForStrategy(strategy, requestedConcurrency, targets.length);
+    let permissionDenied = false;
     let cursor = 0;
 
     const nextTarget = () => {
@@ -1774,6 +2057,7 @@ const App = {
           if (result.engine === 'window') this.posterStats.window += 1;
         } catch (err) {
           console.warn('screenshot poster failed', bookmark.url, err);
+          if (this.posterAbort) return;
           const fallback = this.settings.thumbnails?.fallbackToOg !== false
             ? await this.tryFallbackPoster(bookmark, err)
             : null;
@@ -1795,9 +2079,20 @@ const App = {
 
     try {
       originalTab = await this.getCurrentTabSafe();
-      if (this.settings.thumbnails?.askPermission !== false) await this.ensureBatchPermissions(targets.map((b) => b.url));
+      const permissionsGranted = await this.ensureScreenshotPermissions({
+        userInitiated: options.userInitiated === true,
+        strategy
+      });
+      if (!permissionsGranted) {
+        permissionDenied = true;
+        this.showToast(options.userInitiated
+          ? '未授予截图所需权限，本次未开始生成；请再次点击生成并允许权限'
+          : '自动截图等待授权；请点击“生成当前可见海报”完成授权');
+        return;
+      }
       await Promise.all(Array.from({ length: concurrency }, (_, index) => worker(index)));
     } finally {
+      const interrupted = permissionDenied || this.posterAbort;
       await Promise.all([...workerTemps.values()].map((temp) => temp?.windowId ? this.removeWindowSafe(temp.windowId) : Promise.resolve()));
       await this.cleanupActiveCaptureSurfaces();
       if (originalTab?.id) { try { chrome.tabs.update(originalTab.id, { active: true }); } catch (_) {} }
@@ -1809,9 +2104,21 @@ const App = {
       await this.loadBookmarks();
       this.render();
       if (!options.silent) {
-        this.updateScreenshotProgress(targets.length, targets.length, null, `完成：并发 ${concurrency}，CDP ${this.posterStats.cdp || 0}，窗口 ${this.posterStats.window || 0}，降级标记 ${this.posterStats.fallback || 0}，失败 ${this.posterStats.failed}`);
-        this.hidePosterProgressHud(1800);
-        this.showToast(`真实海报 ${this.posterStats.screenshot} 个，降级并标记 ${this.posterStats.fallback} 个`);
+        if (interrupted) {
+          this.updatePosterProgressHud({
+            show: true,
+            pct: targets.length ? Math.round(this.posterStats.done / targets.length * 100) : 0,
+            title: permissionDenied ? '未开始生成海报' : '海报生成已停止',
+            text: `已处理 ${this.posterStats.done} / ${targets.length}`,
+            done: this.posterStats.done,
+            total: targets.length
+          });
+          this.hidePosterProgressHud(900);
+        } else {
+          this.updateScreenshotProgress(targets.length, targets.length, null, `完成：并发 ${concurrency}，CDP ${this.posterStats.cdp || 0}，窗口 ${this.posterStats.window || 0}，降级标记 ${this.posterStats.fallback || 0}，失败 ${this.posterStats.failed}`);
+          this.hidePosterProgressHud(1800);
+          this.showToast(`真实海报 ${this.posterStats.screenshot} 个，降级并标记 ${this.posterStats.fallback} 个`);
+        }
       } else {
         this.hidePosterProgressHud(900);
       }
@@ -2042,6 +2349,8 @@ const App = {
         clearTimeout(timer);
         clearTimeout(idleTimer);
         chrome.debugger.onEvent.removeListener(listener);
+        chrome.debugger.onDetach?.removeListener?.(detachedListener);
+        chrome.tabs.onRemoved?.removeListener?.(removedListener);
         resolve();
       };
       const armIdle = () => {
@@ -2060,7 +2369,11 @@ const App = {
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') inflight = Math.max(0, inflight - 1);
         if (loaded && inflight <= 1) armIdle();
       };
+      const detachedListener = (source) => { if (source?.tabId === tabId) finish(); };
+      const removedListener = (id) => { if (id === tabId) finish(); };
       chrome.debugger.onEvent.addListener(listener);
+      chrome.debugger.onDetach?.addListener?.(detachedListener);
+      chrome.tabs.onRemoved?.addListener?.(removedListener);
       const timer = setTimeout(finish, timeout);
     });
   },
@@ -2445,12 +2758,12 @@ const App = {
     $('#cancelThumbBtn').addEventListener('click', () => this.closeModal('#aiModal'));
     $('#confirmThumbBtn').addEventListener('click', () => {
       this.closeModal('#aiModal');
-      this.generateScreenshotPosters(batch, { silent: false, reason: 'manual-confirm', forceScreenshot: true });
+      this.generateScreenshotPosters(batch, { silent: false, reason: 'manual-confirm', forceScreenshot: true, userInitiated: true });
     });
   },
 
   async generateThumbnails(targets) {
-    return this.generateScreenshotPosters((targets || []).filter((b) => b?.url), { silent: false, reason: 'legacy-manual', forceScreenshot: true });
+    return this.generateScreenshotPosters((targets || []).filter((b) => b?.url), { silent: false, reason: 'legacy-manual', forceScreenshot: true, userInitiated: true });
   },
 
   canUseCaptureTabGroups() {
@@ -2797,14 +3110,38 @@ const App = {
     } catch (_) { return false; }
   },
 
+  screenshotPermissionQuery(strategy = this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp') {
+    const query = {};
+    if (this.settings.thumbnails?.askPermission !== false) {
+      // These are the manifest-declared optional host patterns. Requesting them
+      // together means later automatic batches do not encounter a new origin.
+      query.origins = ['http://*/*', 'https://*/*'];
+    }
+    if (['debugger-cdp', 'repair-ladder'].includes(strategy)) query.permissions = ['debugger'];
+    return query;
+  },
+
+  async requestScreenshotPermissionsFromUser(strategy = this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp') {
+    const query = this.screenshotPermissionQuery(strategy);
+    if (!Object.keys(query).length || !globalThis.chrome?.permissions?.request) return true;
+    // Do not await contains() here. Chrome needs request() to remain directly
+    // associated with the initiating button click.
+    return this.chromePermissionCall('request', query);
+  },
+
+  async ensureScreenshotPermissions({ userInitiated = false, strategy } = {}) {
+    const query = this.screenshotPermissionQuery(strategy);
+    if (!Object.keys(query).length || !globalThis.chrome?.permissions?.contains) return true;
+    if (userInitiated) return this.requestScreenshotPermissionsFromUser(strategy);
+    return this.chromePermissionCall('contains', query);
+  },
+
   async ensureBatchPermissions(urls) {
     if (this.hasRequiredHostAccess()) return true;
     if (!globalThis.chrome?.permissions?.request) return true;
     const origins = [...new Set(urls.map(originPattern).filter(Boolean))].slice(0, 50);
     if (!origins.length) return true;
-    return new Promise((resolve) => {
-      chrome.permissions.request({ origins }, (granted) => resolve(Boolean(granted)));
-    });
+    return this.ensureOptionalPermissionQuery({ origins });
   },
 
   async ensureUrlPermission(url) {
@@ -2812,8 +3149,26 @@ const App = {
     if (!globalThis.chrome?.permissions?.request) return true;
     const origin = originPattern(url);
     if (!origin) return true;
+    return this.ensureOptionalPermissionQuery({ origins: [origin] });
+  },
+
+  async ensureDebuggerPermission() {
+    if (!globalThis.chrome?.permissions?.request) return true;
+    return this.ensureOptionalPermissionQuery({ permissions: ['debugger'] });
+  },
+
+  async ensureOptionalPermissionQuery(query) {
+    const contains = await this.chromePermissionCall('contains', query);
+    if (contains) return true;
+    return this.chromePermissionCall('request', query);
+  },
+
+  chromePermissionCall(method, query) {
     return new Promise((resolve) => {
-      chrome.permissions.request({ origins: [origin] }, (granted) => resolve(Boolean(granted)));
+      try {
+        const maybe = chrome.permissions[method](query, (result) => resolve(Boolean(result)));
+        if (maybe?.then) maybe.then((result) => resolve(Boolean(result))).catch(() => resolve(false));
+      } catch (_) { resolve(false); }
     });
   },
 
@@ -2829,11 +3184,87 @@ const App = {
     await StorageAdapter.set(THUMBNAIL_KEY, {});
     await this.loadBookmarks();
     this.render();
+    this.renderSettingsSummaries();
     this.showToast('已清除缩略图缓存');
   },
 
+  thumbnailCacheStats(cache = this.thumbnailCache) {
+    const entries = Object.entries(cache || {}).filter(([key, value]) => key !== '__schemaVersion' && value && typeof value === 'object');
+    const recordIds = new Set(entries.map(([key, value]) => value.bookmarkId || value.url || key));
+    const bytes = entries.reduce((sum, [key, value]) => sum + estimateCacheEntryBytes(key, value), 0);
+    return { entries: entries.length, records: recordIds.size, bytes };
+  },
+
+  pruneThumbnailCacheEntries(cache = this.thumbnailCache) {
+    const source = cache || {};
+    const next = {};
+    if (source.__schemaVersion) next.__schemaVersion = source.__schemaVersion;
+    const entries = Object.entries(source)
+      .filter(([key, value]) => key !== '__schemaVersion' && value && typeof value === 'object')
+      .sort((a, b) => Number(b[1].generatedAt || b[1].screenshotFailedAt || 0) - Number(a[1].generatedAt || a[1].screenshotFailedAt || 0));
+    const groups = new Map();
+    for (const entry of entries) {
+      const [key, value] = entry;
+      const recordKey = String(value.bookmarkId || value.url || key);
+      if (!groups.has(recordKey)) groups.set(recordKey, []);
+      groups.get(recordKey).push(entry);
+    }
+    let bytes = next.__schemaVersion ? String(next.__schemaVersion).length : 0;
+    let kept = 0;
+    let removed = 0;
+    for (const group of groups.values()) {
+      const groupBytes = group.reduce((sum, [key, value]) => sum + estimateCacheEntryBytes(key, value), 0);
+      if (kept + group.length > THUMBNAIL_CACHE_ENTRY_LIMIT || bytes + groupBytes > THUMBNAIL_CACHE_BYTES_LIMIT) {
+        removed += group.length;
+        continue;
+      }
+      for (const [key, value] of group) next[key] = value;
+      kept += group.length;
+      bytes += groupBytes;
+    }
+    return { cache: next, removed, bytes };
+  },
+
+  async pruneThumbnailCache(options = {}) {
+    const before = this.thumbnailCacheStats();
+    const pruned = this.pruneThumbnailCacheEntries();
+    this.thumbnailCache = pruned.cache;
+    clearTimeout(this.thumbnailCacheSaveTimer);
+    this.thumbnailCacheDirty = false;
+    await StorageAdapter.set(THUMBNAIL_KEY, this.thumbnailCache);
+    this.renderSettingsSummaries();
+    if (!options.silent) {
+      const after = this.thumbnailCacheStats();
+      this.showToast(pruned.removed ? `已清理 ${pruned.removed} 条旧缓存，剩余 ${after.records} 项` : `缓存无需清理，当前约 ${formatBytes(before.bytes)}`);
+    }
+  },
+
   renderEmptyState() {
-    return `<div class="empty-state"><div class="empty-icon">□</div><h3>没有找到书签</h3><p>试试切换文件夹、搜索关键词或清除筛选条件。</p></div>`;
+    const constrained = Boolean(this.query || this.filter !== 'all' || this.currentFolderId !== 'all');
+    const action = constrained
+      ? '<button type="button" class="primary" id="emptyResetBtn">清除搜索和筛选</button>'
+      : '<button type="button" class="ghost" id="emptyRefreshBtn">重新同步书签</button>';
+    return `<div class="empty-state"><div class="empty-icon">□</div><h3>没有找到书签</h3><p>${constrained ? '当前条件下没有结果，可以一键回到全部书签。' : '浏览器里暂时没有可展示的书签。'}</p>${action}</div>`;
+  },
+
+  bindEmptyStateEvents() {
+    $('#emptyResetBtn')?.addEventListener('click', () => {
+      this.query = '';
+      this.filter = 'all';
+      this.currentFolderId = 'all';
+      const top = $('#searchInput');
+      const side = $('#sideSearchInput');
+      if (top) top.value = '';
+      if (side) side.value = '';
+      const filter = $('#filterSelect');
+      if (filter) filter.value = 'all';
+      this.syncSearchControls();
+      this.syncToolbarSelects();
+      this.pendingViewTransition = true;
+      this.render();
+      this.syncAppHistory({ view: 'all', modal: this.currentManagedModal() }, { replace: true });
+    });
+    $('#emptyRefreshBtn')?.addEventListener('click', () => $('#refreshBtn')?.click());
   },
 
   bindCardEvents() {
@@ -2891,11 +3322,25 @@ const App = {
     return smart[this.currentFolderId] || this.folderMap.get(String(this.currentFolderId)) || { title: '书签海报墙' };
   },
 
-  toggleSelect(id) {
+  toggleSelect(id, extendRange = false) {
     const key = String(id);
+    if (extendRange && this.selectionAnchorId) {
+      const start = this.renderedBookmarkIds.indexOf(String(this.selectionAnchorId));
+      const end = this.renderedBookmarkIds.indexOf(key);
+      if (start >= 0 && end >= 0) {
+        const [from, to] = start < end ? [start, end] : [end, start];
+        this.renderedBookmarkIds.slice(from, to + 1).forEach((rangeId) => {
+          this.selectedIds.add(rangeId);
+          this.syncCardSelection(rangeId, true);
+        });
+        this.renderBulkBar();
+        return;
+      }
+    }
     const selected = !this.selectedIds.has(key);
     if (selected) this.selectedIds.add(key);
     else this.selectedIds.delete(key);
+    this.selectionAnchorId = key;
     this.syncCardSelection(key, selected);
     this.renderBulkBar();
   },
@@ -2903,12 +3348,13 @@ const App = {
   clearSelection() {
     const ids = [...this.selectedIds];
     this.selectedIds.clear();
+    this.selectionAnchorId = '';
     ids.forEach((id) => this.syncCardSelection(id, false));
     this.renderBulkBar();
   },
 
   syncCardSelection(id, selected) {
-    const card = $$('.poster-card').find((item) => String(item.dataset.id) === String(id));
+    const card = this.cardElementById.get(String(id));
     if (!card) return;
     const dot = $('.select-dot', card);
     clearTimeout(this.cardMotionTimers.get(String(id)));
@@ -2918,6 +3364,8 @@ const App = {
     if (dot) {
       dot.classList.toggle('on', selected);
       dot.textContent = selected ? '✓' : '';
+      dot.setAttribute('aria-pressed', String(selected));
+      dot.setAttribute('aria-label', selected ? '取消选择书签' : '选择书签');
     }
     const timer = setTimeout(() => {
       card.classList.remove('just-selected', 'just-deselected');
@@ -2951,17 +3399,29 @@ const App = {
   },
 
   async moveBookmarks(ids, parentId) {
-    const valid = ids.filter(Boolean);
+    const valid = [...new Set((ids || []).filter(Boolean).map(String))]
+      .filter((id) => this.bookmarkById.has(id));
     if (!valid.length || !parentId) return;
     if (!(await this.ensureSafetyBackupBeforeOrganize('移动书签'))) return;
     const before = valid.map((id) => this.bookmarkById.get(String(id))).filter(Boolean)
       .map((b) => ({ id: b.id, parentId: b.parentId, index: b.index }));
-    for (const id of valid) await this.adapter.move(id, { parentId: String(parentId) });
-    this.undoStack.push({ type: 'move', items: before });
+    const moved = [];
+    let failed = 0;
+    for (const item of before) {
+      try {
+        await this.adapter.move(item.id, { parentId: String(parentId) });
+        moved.push(item);
+      } catch (error) {
+        failed += 1;
+        console.warn('unable to move bookmark', item.id, error);
+      }
+    }
+    if (moved.length) this.pushUndoAction({ type: 'move', items: moved });
     await this.loadBookmarks();
     this.selectedIds.clear();
     this.render();
-    this.showUndo(`已移动 ${valid.length} 个书签`);
+    if (moved.length) this.showUndo(`已移动 ${moved.length} 个书签${failed ? `，${failed} 个失败` : ''}`);
+    else this.showToast('书签移动失败，请确认目标文件夹仍然存在');
   },
 
   openMoveModal(ids) {
@@ -2993,17 +3453,28 @@ const App = {
   },
 
   async deleteSelected() {
-    const ids = [...this.selectedIds];
+    const ids = [...this.selectedIds].filter((id) => this.bookmarkById.has(String(id)));
     if (!ids.length) return;
     if (!(await this.ensureSafetyBackupBeforeOrganize('删除书签'))) return;
     if (!confirm(`确认删除 ${ids.length} 个书签？删除后可在本页面立即撤销。`)) return;
     const deleted = ids.map((id) => this.bookmarkById.get(String(id))).filter(Boolean);
-    for (const id of ids) await this.adapter.remove(id);
-    this.undoStack.push({ type: 'delete', items: deleted });
+    const removed = [];
+    let failed = 0;
+    for (const item of deleted) {
+      try {
+        await this.adapter.remove(item.id);
+        removed.push(item);
+      } catch (error) {
+        failed += 1;
+        console.warn('unable to delete bookmark', item.id, error);
+      }
+    }
+    if (removed.length) this.pushUndoAction({ type: 'delete', items: removed });
     this.selectedIds.clear();
     await this.loadBookmarks();
     this.render();
-    this.showUndo(`已删除 ${ids.length} 个书签`);
+    if (removed.length) this.showUndo(`已删除 ${removed.length} 个书签${failed ? `，${failed} 个失败` : ''}`);
+    else this.showToast('书签删除失败，请同步后重试');
   },
 
   async undo() {
@@ -3013,7 +3484,9 @@ const App = {
       for (const item of action.items) await this.adapter.move(item.id, { parentId: String(item.parentId), index: item.index });
     }
     if (action.type === 'delete') {
-      for (const item of action.items) await this.adapter.create({ parentId: String(item.parentId), title: item.title, url: item.url });
+      for (const item of [...action.items].sort((a, b) => Number(a.index || 0) - Number(b.index || 0))) {
+        await this.adapter.create({ parentId: String(item.parentId), index: item.index, title: item.title, url: item.url });
+      }
     }
     if (action.type === 'update') {
       for (const item of action.items) await this.adapter.update(item.id, { title: item.title, url: item.url });
@@ -3031,6 +3504,25 @@ const App = {
     this.render();
     this.showToast('已撤销上一步操作');
     $('#undoToast').classList.remove('show');
+    await this.persistUndoStack();
+  },
+
+  async loadPersistedUndoStack() {
+    const raw = await StorageAdapter.get(UNDO_KEY, []);
+    const now = Date.now();
+    return (Array.isArray(raw) ? raw : [])
+      .filter((action) => action?.type && now - Number(action.createdAt || 0) <= UNDO_TTL_MS)
+      .slice(-UNDO_STACK_LIMIT);
+  },
+
+  pushUndoAction(action) {
+    const stored = { ...action, createdAt: Date.now() };
+    this.undoStack = [...(this.undoStack || []), stored].slice(-UNDO_STACK_LIMIT);
+    this.persistUndoStack().catch((err) => console.warn('unable to persist undo stack', err));
+  },
+
+  async persistUndoStack() {
+    await StorageAdapter.set(UNDO_KEY, (this.undoStack || []).slice(-UNDO_STACK_LIMIT));
   },
 
   showUndo(message) {
@@ -3061,8 +3553,14 @@ const App = {
     if (!(await this.ensureSafetyBackupBeforeOrganize('编辑书签'))) return;
     const title = $('#editTitle').value.trim() || old.title;
     const url = $('#editUrl').value.trim() || old.url;
-    this.undoStack.push({ type: 'update', items: [{ id, title: old.title, url: old.url }] });
-    await this.adapter.update(id, { title, url });
+    try {
+      await this.adapter.update(id, { title, url });
+    } catch (error) {
+      console.warn('unable to update bookmark', id, error);
+      this.showToast(`书签保存失败：${error?.message || error}`);
+      return;
+    }
+    this.pushUndoAction({ type: 'update', items: [{ id, title: old.title, url: old.url }] });
     await this.loadBookmarks();
     this.closeModal('#editModal');
     this.render();
@@ -3213,6 +3711,9 @@ const App = {
     const failedPosters = this.getFailedPosterBookmarks('all').length;
     if ($('#failedPosterCount')) $('#failedPosterCount').textContent = failedPosters ? `${failedPosters} 个失败` : '暂无失败';
     if ($('#repairFailedPostersBtn')) $('#repairFailedPostersBtn').disabled = !failedPosters || this.posterQueueRunning;
+    const cacheStats = this.thumbnailCacheStats();
+    if ($('#thumbnailCacheSummary')) $('#thumbnailCacheSummary').textContent = cacheStats.entries ? `${cacheStats.records} 项 / ${formatBytes(cacheStats.bytes)}` : '暂无缓存';
+    if ($('#pruneThumbnailCacheBtn')) $('#pruneThumbnailCacheBtn').disabled = !cacheStats.entries;
 
     if ($('#aiSummaryProvider')) $('#aiSummaryProvider').textContent = $('#providerName')?.value || ProviderTemplates[$('#providerSelect')?.value || 'local']?.name || '本地模拟';
     if ($('#aiSummaryModel')) $('#aiSummaryModel').textContent = $('#modelName')?.value || 'local-demo';
@@ -3223,9 +3724,15 @@ const App = {
 
   async handleSettingsDockPrimary() {
     if (this.activeSettingsTab === 'thumbnail') {
+      const strategy = $('#screenshotStrategy')?.value || this.settings.thumbnails?.screenshotStrategy || 'debugger-cdp';
+      const permissionsReady = await this.requestScreenshotPermissionsFromUser(strategy);
+      if (!permissionsReady) {
+        this.showToast('未授予截图所需权限；请再次点击生成并允许权限');
+        return;
+      }
       await this.collectAndSaveSettings({ silent: true });
       this.closeSettings();
-      this.generatePostersForVisible(true);
+      this.generatePostersForVisible(true, { permissionsReady: true });
       return;
     }
     if (this.activeSettingsTab === 'ai') {
@@ -3344,8 +3851,10 @@ const App = {
         return;
       }
       if (!this.settings.ai.baseUrl) throw new Error('请先填写 Base URL');
+      this.validateAiBaseUrl(this.settings.ai.baseUrl);
       if (this.settings.ai.provider !== 'custom' && !this.settings.ai.apiKey) throw new Error('请先填写 API Key');
-      await this.ensureOriginPermission(this.settings.ai.baseUrl);
+      const granted = await this.ensureOriginPermission(this.settings.ai.baseUrl);
+      if (!granted) throw new Error('未授予 AI 服务商域名访问权限');
       const start = performance.now();
       const res = await fetch(`${this.settings.ai.baseUrl}/chat/completions`, {
         method: 'POST',
@@ -3367,11 +3876,23 @@ const App = {
   },
 
   async ensureOriginPermission(baseUrl) {
-    if (!globalThis.chrome?.permissions || !baseUrl) return true;
+    if (!globalThis.chrome?.permissions?.request || !baseUrl) return true;
+    this.validateAiBaseUrl(baseUrl);
     const origin = `${new URL(baseUrl).origin}/*`;
-    const granted = await chrome.permissions.contains({ origins: [origin] });
-    if (granted) return true;
-    return chrome.permissions.request({ origins: [origin] });
+    return this.ensureOptionalPermissionQuery({ origins: [origin] });
+  },
+
+  validateAiBaseUrl(baseUrl) {
+    let url;
+    try { url = new URL(baseUrl); }
+    catch (_) { throw new Error('AI Base URL 格式无效'); }
+    const host = url.hostname.toLowerCase();
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    const allowedProtocol = url.protocol === 'https:' || isLocal && url.protocol === 'http:';
+    if (!allowedProtocol) {
+      throw new Error('AI Base URL 必须使用 HTTPS，只有 localhost 调试地址可以使用 HTTP');
+    }
+    return url;
   },
 
   aiHeaders() {
@@ -3449,6 +3970,7 @@ const App = {
       return BookmarkUtils.localAiRecommendations(bookmarks, this.folders);
     }
     if (!this.settings.ai.baseUrl) throw new Error('AI Base URL 未配置');
+    this.validateAiBaseUrl(this.settings.ai.baseUrl);
     if (this.settings.ai.provider !== 'custom' && !this.settings.ai.apiKey) throw new Error('AI API Key 未配置');
     const granted = await this.ensureOriginPermission(this.settings.ai.baseUrl);
     if (!granted) throw new Error('未授予 AI 服务商域名访问权限');
@@ -3660,6 +4182,11 @@ const App = {
         moved = Boolean(folder?.id && String(folder.id) !== String(old.parentId));
         const renamed = Boolean(nextTitle && nextTitle !== old.title);
         if (!folder && !renamed) throw new Error('目标文件夹不存在，且没有可应用的标题优化');
+        if (!moved && !renamed) {
+          rec.status = 'unchanged';
+          rec.applyError = '建议与当前文件夹和标题相同';
+          continue;
+        }
         if (moved) await this.adapter.move(old.id, { parentId: String(folder.id) });
         if (renamed) await this.adapter.update(old.id, { title: nextTitle });
         if (moved || renamed) before.push({ id: old.id, parentId: old.parentId, index: old.index, title: old.title, url: old.url, moved, renamed });
@@ -3687,10 +4214,11 @@ const App = {
       }
     }
 
-    if (before.length || createdFolders.length) this.undoStack.push({ type: 'ai-apply', items: before, createdFolders });
+    if (before.length || createdFolders.length) this.pushUndoAction({ type: 'ai-apply', items: before, createdFolders });
     await StorageAdapter.set(AI_KEY, this.aiRecommendations);
     await this.loadBookmarks();
     this.closeModal('#aiModal');
+    this.closeModal('#editModal');
     this.render();
     if (applied) this.showUndo(`已应用 ${applied} 条 AI 建议`);
     else this.showToast('AI 建议未能应用，请检查目标文件夹');
@@ -3714,18 +4242,30 @@ const App = {
     this.showToast('已清除 AI 推荐记录');
   },
 
-  exportBackup() {
+  exportBackup(options = {}) {
+    const includeApiKey = Boolean(options.includeApiKey ?? $('#includeApiKeyInSettingsExport')?.checked);
+    if (includeApiKey && this.settings.ai?.apiKey && !confirm('导出的插件设置将包含 AI API Key。请只在迁移到可信设备时使用，是否继续？')) return;
     const data = {
       exportedAt: new Date().toISOString(),
       appVersion: APP_VERSION,
       type: 'plugin-settings',
-      settings: this.settings,
+      secretsIncluded: includeApiKey,
+      settings: this.settingsForExport({ includeApiKey }),
       aiRecommendations: this.aiRecommendations,
       thumbnailCacheCount: Object.keys(this.thumbnailCache || {}).length,
       bookmarksCount: this.bookmarks.length
     };
     this.downloadTextFile(`bookmark-poster-wall-settings-${timestampForFile()}.json`, JSON.stringify(data, null, 2), 'application/json;charset=utf-8');
-    this.showToast('已导出插件设置');
+    this.showToast(includeApiKey ? '已导出插件设置（包含 API Key）' : '已导出插件设置（API Key 已脱敏）');
+  },
+
+  settingsForExport(options = {}) {
+    const settings = structuredClone(this.settings || {});
+    if (!options.includeApiKey && settings.ai) {
+      settings.ai.apiKey = settings.ai.apiKey ? '[redacted-local-only]' : '';
+      settings.ai.apiKeyRedacted = Boolean(this.settings?.ai?.apiKey);
+    }
+    return settings;
   },
 
   async exportAllBookmarks(format = 'html', options = {}) {
@@ -3797,6 +4337,20 @@ const App = {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
+  openBookmarkManager() {
+    const url = 'chrome://bookmarks/';
+    try {
+      if (globalThis.chrome?.tabs?.create) {
+        chrome.tabs.create({ url }, () => {
+          const err = chrome.runtime?.lastError;
+          if (err) this.showToast('请手动打开 chrome://bookmarks/ 后导入 HTML 备份');
+        });
+        return;
+      }
+    } catch (_) {}
+    this.showToast('请手动打开 chrome://bookmarks/ 后导入 HTML 备份');
+  },
+
   async markBookmarkBackup(format) {
     this.settings.safety = this.settings.safety || {};
     this.settings.safety.lastBookmarkExportAt = Date.now();
@@ -3836,13 +4390,80 @@ const App = {
     return true;
   },
 
+  getTopModal() {
+    return $$('.modal.show:not(.closing)').reverse()[0] || null;
+  },
+
+  closeTopModal(modal = this.getTopModal()) {
+    if (!modal) return;
+    if (modal.id === 'settingsModal') this.closeSettings();
+    else if (modal.id === 'onboardingModal') this.closeOnboarding(false);
+    else this.closeModal(`#${modal.id}`);
+  },
+
+  getFocusableElements(root) {
+    if (!root) return [];
+    return $$('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', root)
+      .filter((element) => {
+        if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
+        const style = globalThis.getComputedStyle?.(element);
+        if (style?.display === 'none' || style?.visibility === 'hidden') return false;
+        return !element.getClientRects || element.getClientRects().length > 0;
+      });
+  },
+
+  focusModal(modal) {
+    if (!modal || !modal.classList.contains('show')) return;
+    const target = $('[data-initial-focus]', modal) || this.getFocusableElements(modal)[0] || modal;
+    if (target === modal && !modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
+    target.focus?.({ preventScroll: true });
+  },
+
+  trapModalFocus(event, modal) {
+    const focusable = this.getFocusableElements(modal);
+    if (!focusable.length) {
+      event.preventDefault();
+      this.focusModal(modal);
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  },
+
+  restoreModalFocus(selector) {
+    const target = this.modalReturnFocus.get(selector);
+    this.modalReturnFocus.delete(selector);
+    const nextModal = this.getTopModal();
+    if (nextModal) {
+      if (target?.isConnected && nextModal.contains(target)) target.focus?.({ preventScroll: true });
+      else this.focusModal(nextModal);
+      return;
+    }
+    if (target?.isConnected && !target.closest?.('.modal.closing')) target.focus?.({ preventScroll: true });
+  },
+
   openModal(selector, options = {}) {
     const modal = $(selector);
     if (!modal) return;
     clearTimeout(this.modalCloseTimers[selector]);
+    const active = document.activeElement;
+    if (active && active !== document.body && !modal.contains(active)) this.modalReturnFocus.set(selector, active);
     modal.classList.remove('closing');
     modal.classList.add('show');
+    modal.setAttribute('aria-hidden', 'false');
     if (options.immediate) modal.offsetHeight;
+    if (options.focus !== false) {
+      const focus = () => this.focusModal(modal);
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus);
+      else setTimeout(focus, 0);
+    }
   },
 
   closeModal(selector, options = {}) {
@@ -3851,11 +4472,15 @@ const App = {
     clearTimeout(this.modalCloseTimers[selector]);
     if (options.immediate) {
       modal.classList.remove('show', 'closing');
+      modal.setAttribute('aria-hidden', 'true');
+      this.restoreModalFocus(selector);
       return;
     }
     modal.classList.add('closing');
     this.modalCloseTimers[selector] = setTimeout(() => {
       modal.classList.remove('show', 'closing');
+      modal.setAttribute('aria-hidden', 'true');
+      this.restoreModalFocus(selector);
     }, 180);
   },
   showFatalError(err) {
@@ -3887,6 +4512,22 @@ function escapeAttr(value) {
 function timestampForFile(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+function estimateCacheEntryBytes(key, value) {
+  const v = value || {};
+  return String(key || '').length
+    + String(v.dataUrl || '').length
+    + String(v.imageUrl || '').length
+    + String(v.url || '').length
+    + String(v.title || '').length
+    + String(v.description || '').length
+    + 360;
+}
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 function shorten(value, max = 32) { const s = String(value || ''); return s.length > max ? `${s.slice(0, max - 1)}…` : s; }
 function faviconUrl(url) { const d = BookmarkUtils.getDomain(url); return d ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(d)}&sz=64` : ''; }

@@ -30,6 +30,7 @@ assignees: ""
 - 浏览器版本：
 - BookmarkWall 版本：
 - 操作系统：
+- 安装方式：源码加载 / GitHub Release ZIP / 其他
 
 ## 补充信息
 

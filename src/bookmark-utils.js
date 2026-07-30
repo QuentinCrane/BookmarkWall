@@ -184,7 +184,11 @@
       if (token[0] === '#') {
         const hex = token[1]?.toLowerCase() === 'x';
         const num = parseInt(token.slice(hex ? 2 : 1), hex ? 16 : 10);
-        return Number.isFinite(num) ? String.fromCodePoint(num) : _;
+        const validCodePoint = Number.isFinite(num)
+          && num >= 0
+          && num <= 0x10FFFF
+          && !(num >= 0xD800 && num <= 0xDFFF);
+        return validCodePoint ? String.fromCodePoint(num) : _;
       }
       return named[token] || _;
     });

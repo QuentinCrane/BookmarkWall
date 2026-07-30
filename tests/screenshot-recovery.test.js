@@ -72,7 +72,36 @@ async function testRepairUsesFreshWindowAfterTransientFailures() {
   console.log('✓ failed screenshots retry CDP, then a compatibility window, then a fresh window');
 }
 
+async function testOptionalPermissionsOnlyPromptFromUserAction() {
+  const calls = [];
+  const sandbox = {
+    chrome: {
+      runtime: {},
+      permissions: {
+        contains(query, callback) { calls.push({ method: 'contains', query }); callback(false); },
+        request(query, callback) { calls.push({ method: 'request', query }); callback(true); }
+      }
+    },
+    console, URL, Blob, structuredClone,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
+    document: { querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({}) },
+    window: {}, screen: { availWidth: 1440, availHeight: 900 }, BookmarkUtils: {}
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  const permissionApp = sandbox.window.App;
+  permissionApp.settings = { thumbnails: { askPermission: true, screenshotStrategy: 'debugger-cdp' } };
+
+  assert.strictEqual(await permissionApp.ensureScreenshotPermissions({ userInitiated: false, strategy: 'debugger-cdp' }), false);
+  assert.deepStrictEqual(calls.map((call) => call.method), ['contains']);
+  assert.strictEqual(await permissionApp.ensureScreenshotPermissions({ userInitiated: true, strategy: 'debugger-cdp' }), true);
+  assert.deepStrictEqual(calls.map((call) => call.method), ['contains', 'request']);
+  assert.strictEqual(JSON.stringify(calls[1].query), JSON.stringify({ origins: ['http://*/*', 'https://*/*'], permissions: ['debugger'] }));
+  console.log('✓ automatic screenshot work checks permissions, while user clicks request them directly');
+}
+
 testRepairUsesFreshWindowAfterTransientFailures()
+  .then(testOptionalPermissionsOnlyPromptFromUserAction)
   .then(() => console.log('Screenshot recovery tests passed.'))
   .catch((error) => {
     console.error(error);

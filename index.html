@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>书签海报墙</title>
   <link rel="icon" href="assets/icon32.png" />
-  <link rel="stylesheet" href="src/styles.css?v=0.7.21" />
+  <link rel="stylesheet" href="src/styles.css?v=0.7.24" />
 </head>
 <body>
   <div class="app-shell">
@@ -14,7 +14,7 @@
         <img class="brand-icon app-icon" src="assets/icon.png" alt="" />
         <div><strong>书签海报墙</strong><small>v0.7.10</small></div>
       </div>
-      <div class="side-search"><span data-icon="search"></span><input id="sideSearchInput" placeholder="搜索书签或文件夹" /></div>
+      <div class="side-search" role="search"><span data-icon="search"></span><input id="sideSearchInput" aria-label="搜索书签或文件夹" placeholder="搜索书签或文件夹" /><button type="button" id="sideSearchClearBtn" class="search-clear" aria-label="清除搜索" hidden>×</button></div>
       <nav class="smart-list">
         <button class="smart-item active" data-view="all"><span data-icon="grid"></span><b>全部书签</b><small id="sidebarTotal">0</small></button>
         <button class="smart-item" data-view="unfiled"><span data-icon="star"></span><b>未分类书签</b><small id="unfiledCount">0</small></button>
@@ -33,7 +33,7 @@
     <main class="main">
       <header class="topbar">
         <div class="title-block"><h1 id="currentTitle">全部书签</h1><p id="currentSub">0 个书签</p></div>
-        <label class="global-search"><span data-icon="search"></span><input id="searchInput" placeholder="搜索书签或输入网址" /></label>
+        <div class="global-search" role="search"><span data-icon="search"></span><input id="searchInput" aria-label="搜索书签或输入网址" placeholder="搜索书签或输入网址" /><button type="button" id="searchClearBtn" class="search-clear" aria-label="清除搜索" hidden>×</button></div>
         <div class="toolbar-actions">
           <div class="segmented"><button id="scopeAll" class="active">全部</button><button id="scopeCurrent">当前文件夹</button></div>
           <select id="sortSelect" title="排序"><option value="recent">最近添加</option><option value="title">标题</option><option value="domain">域名</option><option value="folder">文件夹</option><option value="ai">AI 置信度</option></select>
@@ -59,7 +59,7 @@
     <button id="cancelSelectionBtn"><span data-icon="close"></span> 取消选择</button>
   </div>
 
-  <div id="settingsModal" class="modal">
+  <div id="settingsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsPanelTitle" aria-hidden="true">
     <div class="modal-card settings-card">
       <aside class="settings-nav">
         <h2>设置</h2>
@@ -85,7 +85,7 @@
         </div>
       </aside>
       <section class="settings-content">
-        <div class="modal-head"><div><h2 id="settingsPanelTitle">设置</h2><p id="settingsPanelSubtitle">管理海报、备份、AI 和隐私选项</p></div><button id="closeSettings">×</button></div>
+        <div class="modal-head"><div><h2 id="settingsPanelTitle">设置</h2><p id="settingsPanelSubtitle">管理海报、备份、AI 和隐私选项</p></div><button type="button" id="closeSettings" aria-label="关闭设置">×</button></div>
         <div class="settings-flow-strip" aria-label="常用流程">
           <button type="button" class="settings-flow-step active" data-jump-tab="basic"><small>1</small><b>先定首页</b><span>基础显示</span></button>
           <button type="button" class="settings-flow-step" data-jump-tab="thumbnail"><small>2</small><b>再配海报</b><span>截图预设</span></button>
@@ -243,6 +243,20 @@
                     <span class="bp-choice-icon bp-green-icon" data-icon="globe"></span>
                     <span class="bp-choice-copy"><strong>当前标签页截图</strong><small>少量页面手动处理时使用</small></span>
                   </button>
+                </div>
+              </section>
+
+              <section class="permission-card" aria-labelledby="screenshotPermissionTitle">
+                <div class="permission-copy">
+                  <span class="permission-icon" data-icon="shield"></span>
+                  <div>
+                    <strong id="screenshotPermissionTitle">截图授权</strong>
+                    <p>授权只在你点击生成时请求，不会在安装插件时强制开启。点击按钮后，请留意浏览器顶部出现的权限确认。</p>
+                  </div>
+                </div>
+                <div class="permission-actions">
+                  <button type="button" id="requestScreenshotPermissionBtn" class="primary">请求截图授权</button>
+                  <small id="screenshotPermissionStatus" role="status">尚未检查</small>
                 </div>
               </section>
 
@@ -411,9 +425,19 @@
             <label class="switch-line safety-switch"><span><b>整理前如果未备份则提醒</b><small>第一次执行高风险操作前提醒导出 HTML 备份</small></span><input id="requireBackupBeforeOrganizeData" data-setting-mirror="requireBackupBeforeOrganize" type="checkbox" checked></label>
             <div class="actions-row"><button id="exportBookmarksHtmlBtn" class="primary"><span data-icon="download"></span> 导出全部书签 HTML</button><button id="exportBookmarksJsonBtn" class="ghost"><span data-icon="download"></span> 导出全部书签 JSON</button></div>
           </div>
+          <section class="settings-section restore-guide">
+            <div class="section-head"><div><strong>恢复备份</strong><small>HTML 备份可以回到浏览器书签管理器重新导入</small></div><span class="section-badge">可恢复</span></div>
+            <div class="restore-steps"><span>1. 打开浏览器书签管理器</span><span>2. 选择导入书签</span><span>3. 选中刚导出的 HTML 文件</span></div>
+            <div class="settings-action-row"><button type="button" id="openBookmarkManagerBtn" class="ghost"><span data-icon="folder"></span> 打开书签管理器</button></div>
+          </section>
           <section class="settings-section">
             <div class="section-head"><div><strong>插件数据</strong><small>只影响书签海报墙自己的设置和推荐记录</small></div></div>
+            <label class="switch-line export-secret-switch"><span><b>导出插件设置时包含 API Key</b><small>默认会脱敏；只有迁移到可信设备时才建议勾选</small></span><input id="includeApiKeyInSettingsExport" type="checkbox"></label>
             <div class="settings-action-row"><button id="exportBtn" class="ghost">导出插件设置</button><button id="clearAiBtn" class="ghost danger">清除 AI 推荐记录</button></div>
+          </section>
+          <section class="settings-section cache-control-section">
+            <div class="section-head"><div><strong>海报缓存</strong><small>真实截图会压缩后保存在本机，必要时可只保留最近缓存</small></div><span id="thumbnailCacheSummary" class="section-badge">暂无缓存</span></div>
+            <div class="settings-action-row"><button id="pruneThumbnailCacheBtn" class="ghost"><span data-icon="refresh"></span> 保留最近缓存</button><button id="clearThumbsFromDataBtn" class="ghost danger" data-proxy="clearThumbsBtn">清除海报缓存</button></div>
           </section>
           <p class="hint">书签本体仍由浏览器管理；插件只保存展示设置、截图缓存、AI 配置和整理建议。</p>
         </div>
@@ -428,7 +452,7 @@
           </div>
           <div class="security-grid">
             <div class="security-card"><span data-icon="shield"></span><strong>默认本地保存</strong><p>书签列表、截图缓存和设置保存在本机浏览器。</p></div>
-            <div class="security-card"><span data-icon="image"></span><strong>截图需要访问网页</strong><p>只有生成真实海报时才会打开网页并调用浏览器截图能力。</p></div>
+            <div class="security-card"><span data-icon="image"></span><strong>截图权限按需请求</strong><p>只有生成真实海报时才请求网页访问和调试截图能力。</p></div>
             <div class="security-card"><span data-icon="sparkle"></span><strong>AI 需要你主动触发</strong><p>开启 AI 后，也只会处理当前可见或选中的书签。</p></div>
             <div class="security-card"><span data-icon="download"></span><strong>高风险操作先备份</strong><p>删除、批量移动和 AI 应用建议前保留恢复入口。</p></div>
           </div>
@@ -460,14 +484,14 @@
   </div>
 
 
-  <div id="onboardingModal" class="modal onboarding-modal">
+  <div id="onboardingModal" class="modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle" aria-hidden="true">
     <div class="modal-card onboarding-card onboarding-v076">
       <div class="onboarding-topline">
         <div class="onboarding-brand"><img class="brand-icon app-icon" src="assets/icon.png" alt="" /><strong>书签海报墙</strong></div>
-        <button id="closeOnboardingX" class="onboarding-close">×</button>
+        <button type="button" id="closeOnboardingX" class="onboarding-close" aria-label="关闭新手引导">×</button>
       </div>
       <div class="onboarding-title-block">
-        <h2>欢迎使用 <em>书签海报墙</em></h2>
+        <h2 id="onboardingTitle">欢迎使用 <em>书签海报墙</em></h2>
         <p>将书签转换为真实网页海报，让你的书签管理更直观、更高效、更有灵感。首次进入前会先说明权限用途；点击进入管理会读取浏览器书签列表，但不会自动截图；只有你勾选确认并点击生成后才会访问网页并并发截图。</p>
       </div>
       <div class="onboarding-columns">
@@ -500,6 +524,7 @@
           <label class="setup-row range-row"><span>并发数量（同时生成数量） <b id="onboardingConcurrentValue">4</b></span><input id="onboardingConcurrent" type="range" min="1" max="63" value="4" /></label>
           <label class="setup-row number-row"><span>精确并发数</span><input id="onboardingConcurrentNumber" type="number" min="1" max="63" value="4" inputmode="numeric" /></label>
           <label class="consent-toggle"><input id="onboardingAutoPosterConsent" type="checkbox"><span>我已了解：点击开始后插件会访问网页、并发截图并把海报缓存保存在本机</span></label>
+          <div class="permission-help"><span data-icon="info"></span><div><strong>授权出现在哪里？</strong><span>点击底部“开始生成真实海报”后，浏览器顶部会弹出权限确认；请在弹窗中选择允许，再回到这里继续。</span></div></div>
           <div class="onboard-progress-preview">
             <div class="preview-cards">
               <img src="assets/onboarding/mdn.png" alt="MDN 截图预览" loading="lazy">
@@ -524,14 +549,14 @@
     </div>
   </div>
 
-  <div id="moveModal" class="modal"><div class="modal-card compact"><div class="modal-head"><h2>移动到文件夹</h2><button id="closeMoveModal">×</button></div><input id="folderSearch" class="full-input" placeholder="搜索目标文件夹" /><div id="folderList" class="folder-list"></div><div class="create-folder"><input id="newFolderName" placeholder="新建文件夹名称" /><button id="moveCreateBtn" class="primary">新建并移动</button></div></div></div>
-  <div id="editModal" class="modal"><div class="modal-card compact"><div class="modal-head"><h2>书签详情</h2><button id="closeEditModal">×</button></div><label>标题<input id="editTitle" class="full-input" /></label><label>URL<input id="editUrl" class="full-input" /></label><p class="hint">所在位置：<span id="editFolderPath"></span></p><div id="editAiBox"></div><div class="modal-actions"><a id="editOpenBtn" class="ghost link-btn" target="_blank">打开网页</a><button id="editDeleteBtn" class="danger ghost">删除</button><button id="editSaveBtn" class="primary">保存</button></div></div></div>
-  <div id="aiModal" class="modal"><div class="modal-card ai-card"><div class="modal-head"><h2>AI 预整理</h2><button id="closeAiModal">×</button></div><div id="aiModalBody"></div></div></div>
+  <div id="moveModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="moveModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="moveModalTitle">移动到文件夹</h2><button type="button" id="closeMoveModal" aria-label="关闭移动窗口">×</button></div><input id="folderSearch" class="full-input" data-initial-focus aria-label="搜索目标文件夹" placeholder="搜索目标文件夹" /><div id="folderList" class="folder-list"></div><div class="create-folder"><input id="newFolderName" aria-label="新建文件夹名称" placeholder="新建文件夹名称" /><button id="moveCreateBtn" class="primary">新建并移动</button></div></div></div>
+  <div id="editModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="editModalTitle">书签详情</h2><button type="button" id="closeEditModal" aria-label="关闭书签详情">×</button></div><label>标题<input id="editTitle" class="full-input" data-initial-focus /></label><label>URL<input id="editUrl" class="full-input" /></label><p class="hint">所在位置：<span id="editFolderPath"></span></p><div id="editAiBox"></div><div class="modal-actions"><a id="editOpenBtn" class="ghost link-btn" target="_blank">打开网页</a><button id="editDeleteBtn" class="danger ghost">删除</button><button id="editSaveBtn" class="primary">保存</button></div></div></div>
+  <div id="aiModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle" aria-hidden="true"><div class="modal-card ai-card"><div class="modal-head"><h2 id="aiModalTitle">AI 预整理</h2><button type="button" id="closeAiModal" aria-label="关闭 AI 预整理">×</button></div><div id="aiModalBody"></div></div></div>
 
-  <div id="toast" class="toast"></div>
-  <div id="undoToast" class="undo-toast"><span id="undoMessage"></span><button id="undoBtn">撤销</button></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="undoToast" class="undo-toast" role="status" aria-live="polite" aria-atomic="true"><span id="undoMessage"></span><button id="undoBtn">撤销</button></div>
 
-  <script src="src/bookmark-utils.js?v=0.7.21"></script>
-  <script src="src/app.js?v=0.7.21"></script>
+  <script src="src/bookmark-utils.js?v=0.7.24"></script>
+  <script src="src/app.js?v=0.7.24"></script>
 </body>
 </html>

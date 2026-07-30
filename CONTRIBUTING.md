@@ -10,15 +10,14 @@
 4. 提交前运行检查：
 
 ```bash
-npm run check
-npm test
+npm run verify
 ```
 
 ## 建议的 PR 类型
 
 - Bug fix：修复明确可复现的问题。
 - Feature：增加独立功能，建议先开 issue 说明动机和交互。
-- Docs：改进 README、隐私说明、测试说明或开发文档。
+- Docs：改进 README、文档索引、隐私说明、测试说明或开发文档。
 - Refactor：保持行为不变的结构调整，请说明为什么值得改。
 - Test：补充或修正自动测试。
 
@@ -36,15 +35,19 @@ npm test
 如果 PR 改动了用户可见行为、权限、隐私边界、AI 数据发送或截图策略，请同步更新相关文档：
 
 - `README.md`
+- `docs/README.md`
+- `docs/PROJECT_STRUCTURE.md`
 - `docs/PRIVACY.md`
 - `docs/DEVELOPMENT.md`
 - `docs/TESTING.md`
+- `docs/RELEASE_CHECKLIST.md`
 - `docs/RELEASE_NOTES.md`
+
+如果 PR 新增目录、脚本或发布产物规则，也请同步更新 `docs/PROJECT_STRUCTURE.md`。
 
 ## 提交 PR 前检查
 
-- [ ] 已运行 `npm run check`
-- [ ] 已运行 `npm test`
+- [ ] 已运行 `npm run verify`
 - [ ] 已在 Chrome 或 Edge 中手动加载并验证核心流程
 - [ ] 没有提交 `dist/`、`.playwright-mcp/`、`Ref/`、本地缓存或私密配置
 - [ ] 如涉及权限、AI 或截图，已更新隐私/开发文档

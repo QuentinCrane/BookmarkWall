@@ -101,10 +101,74 @@ async function testApplyCreatesFolderMovesAndRenamesWithUndoRecord() {
   console.log('✓ AI apply can create a folder, move, rename, and record one undo action');
 }
 
+function testSettingsExportRedactsApiKeyByDefault() {
+  const app = loadApp();
+  app.settings = { ai: { apiKey: 'sk-secret', provider: 'openai' } };
+  const redacted = app.settingsForExport();
+  assert.strictEqual(redacted.ai.apiKey, '[redacted-local-only]');
+  assert.strictEqual(redacted.ai.apiKeyRedacted, true);
+  assert.strictEqual(app.settings.ai.apiKey, 'sk-secret');
+  const included = app.settingsForExport({ includeApiKey: true });
+  assert.strictEqual(included.ai.apiKey, 'sk-secret');
+  console.log('✓ settings export redacts API keys unless explicitly included');
+}
+
+function testAiBaseUrlRequiresHttpsExceptLocalhost() {
+  const app = loadApp();
+  assert.throws(() => app.validateAiBaseUrl('http://api.example.com/v1'), /HTTPS/);
+  assert.throws(() => app.validateAiBaseUrl('ftp://localhost/v1'), /HTTPS/);
+  assert.doesNotThrow(() => app.validateAiBaseUrl('https://api.example.com/v1'));
+  assert.doesNotThrow(() => app.validateAiBaseUrl('http://localhost:11434/v1'));
+  console.log('✓ AI Base URL validation only allows HTTPS or local HTTP');
+}
+
+async function testApplySkipsNoOpRecommendation() {
+  const app = loadApp();
+  app.settings = { ai: { allowCreateFolder: false, allowRename: true }, safety: { requireBackupBeforeOrganize: false } };
+  app.folders = [{ id: '1', parentId: '0', title: '书签栏', path: '书签栏' }];
+  app.folderMap = new Map([['1', app.folders[0]]]);
+  app.bookmarkById = new Map([['b1', { id: 'b1', parentId: '1', index: 0, title: 'Same title', url: 'https://example.com' }]]);
+  const rec = { bookmarkId: 'b1', suggestedFolderId: '1', suggestedFolder: '书签栏', suggestedTitle: 'Same title', confidence: 95, status: 'pending' };
+  app.aiRecommendations = { b1: rec };
+  app.adapter = {
+    move: async () => { throw new Error('no-op recommendation must not move'); },
+    update: async () => { throw new Error('no-op recommendation must not rename'); }
+  };
+  app.ensureSafetyBackupBeforeOrganize = async () => true;
+  app.loadBookmarks = async () => {};
+  app.closeModal = () => {};
+  app.render = () => {};
+  app.showUndo = () => {};
+  app.showToast = () => {};
+
+  await app.applyAiRecommendations([rec], { confirm: false });
+
+  assert.strictEqual(rec.status, 'unchanged');
+  assert.strictEqual(app.undoStack.length, 0);
+  console.log('✓ AI apply skips recommendations that would make no change');
+}
+
+function testUndoHelperPersistsRecentActions() {
+  const app = loadApp();
+  let persisted = null;
+  app.undoStack = [];
+  app.persistUndoStack = async () => { persisted = [...app.undoStack]; };
+  app.pushUndoAction({ type: 'move', items: [{ id: 'b1', parentId: '1', index: 0 }] });
+  assert.strictEqual(app.undoStack.length, 1);
+  assert.strictEqual(app.undoStack[0].type, 'move');
+  assert.ok(app.undoStack[0].createdAt);
+  assert.strictEqual(persisted[0].type, 'move');
+  console.log('✓ undo helper records recent actions for short-lived recovery');
+}
+
 Promise.resolve()
   .then(testOptionalPageContextIsIncludedOnlyWhenEnabled)
   .then(testBatchSizeDoesNotLimitTheTotalSelection)
   .then(testApplyCreatesFolderMovesAndRenamesWithUndoRecord)
+  .then(testSettingsExportRedactsApiKeyByDefault)
+  .then(testAiBaseUrlRequiresHttpsExceptLocalhost)
+  .then(testApplySkipsNoOpRecommendation)
+  .then(testUndoHelperPersistsRecentActions)
   .then(() => console.log('AI workflow tests passed.'))
   .catch((error) => {
     console.error(error);

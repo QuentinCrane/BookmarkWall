@@ -86,6 +86,11 @@ test('extracts poster metadata from og tags and resolves relative URLs', () => {
   assert.strictEqual(meta.imageUrl, 'https://cn.vuejs.org/images/social.png');
 });
 
+test('keeps malformed numeric HTML entities without throwing', () => {
+  assert.strictEqual(utils.decodeHtmlEntities('bad &#99999999; value'), 'bad &#99999999; value');
+  assert.strictEqual(utils.decodeHtmlEntities('surrogate &#xD800; value'), 'surrogate &#xD800; value');
+});
+
 test('extracts bounded AI page context without scripts or markup', () => {
   const context = utils.extractAiPageContext(`
     <html><head><meta name="description" content="A concise page description"></head>

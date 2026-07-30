@@ -73,7 +73,36 @@ async function testConcurrentTabsShareOneGroup() {
   console.log('✓ concurrent screenshot tabs share one tab group');
 }
 
-testConcurrentTabsShareOneGroup()
+function chromeEvent() {
+  const listeners = new Set();
+  return {
+    listeners,
+    addListener(listener) { listeners.add(listener); },
+    removeListener(listener) { listeners.delete(listener); },
+    emit(...args) { [...listeners].forEach((listener) => listener(...args)); }
+  };
+}
+
+async function testDebuggerWaitStopsWhenTabCloses() {
+  const onEvent = chromeEvent();
+  const onDetach = chromeEvent();
+  const onRemoved = chromeEvent();
+  const chrome = { runtime: {}, debugger: { onEvent, onDetach }, tabs: { onRemoved } };
+  const app = loadApp(chrome);
+  const started = Date.now();
+  const waiting = app.waitForDebuggerPageReady(7, 1000);
+  onRemoved.emit(7);
+  await waiting;
+  assert(Date.now() - started < 200, 'closed capture tabs should end the wait immediately');
+  assert.strictEqual(onEvent.listeners.size, 0);
+  assert.strictEqual(onDetach.listeners.size, 0);
+  assert.strictEqual(onRemoved.listeners.size, 0);
+  console.log('✓ debugger page wait exits when the capture tab closes');
+}
+
+Promise.resolve()
+  .then(testConcurrentTabsShareOneGroup)
+  .then(testDebuggerWaitStopsWhenTabCloses)
   .then(() => console.log('Capture workspace tests passed.'))
   .catch((error) => {
     console.error(error);
