@@ -74,6 +74,7 @@ const DefaultSettings = {
   cardSize: 'large',
   showFolderTag: true,
   showDate: false,
+  remoteFavicons: false,
   sortBy: 'recent',
   thumbnails: {
     useReal: true,
@@ -180,12 +181,15 @@ class StorageAdapter {
   static async get(key, fallback) {
     if (globalThis.chrome?.storage?.local) {
       const result = await chrome.storage.local.get(key);
-      return result[key] ?? fallback;
+      const value = result[key] ?? fallback;
+      return key === THUMBNAIL_KEY ? decodeThumbnailCache(value) : value;
     }
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    const value = raw ? JSON.parse(raw) : fallback;
+    return key === THUMBNAIL_KEY ? decodeThumbnailCache(value) : value;
   }
   static async set(key, value) {
+    if (key === THUMBNAIL_KEY) value = encodeThumbnailCache(value);
     if (globalThis.chrome?.storage?.local) return chrome.storage.local.set({ [key]: value });
     localStorage.setItem(key, JSON.stringify(value));
   }
@@ -1401,9 +1405,14 @@ const App = {
       const progress = $('.grid-render-progress', grid);
       if (!grid || !progress) return;
       const end = Math.min(list.length, startIndex + CARD_RENDER_BATCH_SIZE);
+      const previousCard = progress.previousElementSibling;
       progress.insertAdjacentHTML('beforebegin', list.slice(startIndex, end)
         .map((bookmark, offset) => this.renderCard(bookmark, startIndex + offset)).join(''));
-      this.indexRenderedCards(grid);
+      let card = previousCard ? previousCard.nextElementSibling : grid.firstElementChild;
+      while (card && card !== progress) {
+        if (card.matches('.poster-card')) this.cardElementById.set(String(card.dataset.id), card);
+        card = card.nextElementSibling;
+      }
       const count = $('small', progress);
       if (count) count.textContent = `${end} / ${list.length}`;
       if (end >= list.length) {
@@ -1686,7 +1695,7 @@ const App = {
       ? `<div class="poster-shot has-real source-${escapeHtml(thumb.source || 'poster')}">${failure.badge}<img class="poster-img" src="${escapeHtml(imageSrc)}" alt="${escapeHtml(bookmark.title || '')}" loading="lazy"><div class="poster-glass"><span>${escapeHtml(thumbLabel || domain)}</span></div></div>`
       : this.renderLocalCover(bookmark, domain, failure.badge);
     const localIcon = localBookmarkIconDataUri(domain || bookmark.title || 'bookmark');
-    const realIcon = siteFaviconUrl(bookmark.url) || localIcon;
+    const realIcon = (this.settings.remoteFavicons === true ? siteFaviconUrl(bookmark.url) : '') || localIcon;
     return `<article class="poster-card ${selected ? 'selected' : ''} ${failure.failed ? 'shot-failed' : ''}" draggable="true" tabindex="0" aria-label="${escapeAttr(bookmark.title || this.t('unnamedBookmark'))}" data-id="${escapeHtml(bookmark.id)}" style="--stagger:${Math.min(index, 18)}">
       ${poster}
       <div class="card-body">
@@ -1783,6 +1792,10 @@ const App = {
     const pruned = this.pruneThumbnailCacheEntries(this.thumbnailCache);
     if (pruned.removed) this.thumbnailCache = pruned.cache;
     this.thumbnailCacheSavePromise = StorageAdapter.set(THUMBNAIL_KEY, this.thumbnailCache)
+      .catch((error) => {
+        this.thumbnailCacheDirty = true;
+        throw error;
+      })
       .finally(() => { this.thumbnailCacheSavePromise = null; });
     await this.thumbnailCacheSavePromise;
     if (this.thumbnailCacheDirty) await this.flushThumbnailCacheSave();
@@ -3191,7 +3204,7 @@ const App = {
   thumbnailCacheStats(cache = this.thumbnailCache) {
     const entries = Object.entries(cache || {}).filter(([key, value]) => key !== '__schemaVersion' && value && typeof value === 'object');
     const recordIds = new Set(entries.map(([key, value]) => value.bookmarkId || value.url || key));
-    const bytes = entries.reduce((sum, [key, value]) => sum + estimateCacheEntryBytes(key, value), 0);
+    const bytes = new Blob([JSON.stringify(encodeThumbnailCache(cache))]).size;
     return { entries: entries.length, records: recordIds.size, bytes };
   },
 
@@ -3213,7 +3226,7 @@ const App = {
     let kept = 0;
     let removed = 0;
     for (const group of groups.values()) {
-      const groupBytes = group.reduce((sum, [key, value]) => sum + estimateCacheEntryBytes(key, value), 0);
+      const groupBytes = new Blob([JSON.stringify(encodeThumbnailCache(Object.fromEntries(group)))]).size;
       if (kept + group.length > THUMBNAIL_CACHE_ENTRY_LIMIT || bytes + groupBytes > THUMBNAIL_CACHE_BYTES_LIMIT) {
         removed += group.length;
         continue;
@@ -3478,33 +3491,75 @@ const App = {
   },
 
   async undo() {
-    const action = this.undoStack.pop();
-    if (!action) return;
-    if (action.type === 'move') {
-      for (const item of action.items) await this.adapter.move(item.id, { parentId: String(item.parentId), index: item.index });
-    }
-    if (action.type === 'delete') {
-      for (const item of [...action.items].sort((a, b) => Number(a.index || 0) - Number(b.index || 0))) {
-        await this.adapter.create({ parentId: String(item.parentId), index: item.index, title: item.title, url: item.url });
+    const action = this.undoStack.at(-1);
+    if (!action || this.undoRunning) return;
+    this.undoRunning = true;
+    try {
+      // Save the latest checkpoint before retrying any native bookmark changes.
+      await this.persistUndoStack();
+      const items = [...action.items];
+      if (action.type === 'ai-apply') items.reverse();
+      else if (action.type === 'delete' || action.type === 'move') items.sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
+      for (const item of items) {
+        try {
+          if (action.type === 'move') await this.adapter.move(item.id, { parentId: String(item.parentId), index: item.index });
+          if (action.type === 'delete') {
+            const restored = await this.adapter.create({ parentId: String(item.parentId), index: item.index, title: item.title, url: item.url });
+            // Native bookmark IDs change when a deleted bookmark is recreated.
+            for (const older of this.undoStack) {
+              if (older === action) continue;
+              for (const previous of older.items || []) if (String(previous.id) === String(item.id)) previous.id = restored.id;
+            }
+          }
+          if (action.type === 'update') await this.adapter.update(item.id, { title: item.title, url: item.url });
+          if (action.type === 'ai-apply') {
+            if (item.moved) {
+              await this.adapter.move(item.id, { parentId: String(item.parentId), index: item.index });
+              item.moved = false;
+              await this.persistUndoStack();
+            }
+            if (item.renamed) {
+              await this.adapter.update(item.id, { title: item.title, url: item.url });
+              item.renamed = false;
+            }
+          }
+          action.items = action.items.filter((pending) => pending !== item);
+        } catch (error) {
+          console.warn('unable to restore bookmark; retained for retry', item.id, error);
+        }
+        await this.persistUndoStack();
       }
-    }
-    if (action.type === 'update') {
-      for (const item of action.items) await this.adapter.update(item.id, { title: item.title, url: item.url });
-    }
-    if (action.type === 'ai-apply') {
-      for (const item of [...action.items].reverse()) {
-        if (item.moved) await this.adapter.move(item.id, { parentId: String(item.parentId), index: item.index });
-        if (item.renamed) await this.adapter.update(item.id, { title: item.title, url: item.url });
+      if (!action.items.length) {
+        for (const folder of [...(action.createdFolders || [])].reverse()) {
+          try {
+            await this.adapter.remove(folder.id);
+            action.createdFolders = action.createdFolders.filter((pending) => pending !== folder);
+          } catch (error) {
+            console.warn('unable to remove AI-created folder during undo', folder.id, error);
+          }
+          await this.persistUndoStack();
+        }
       }
-      for (const folder of [...(action.createdFolders || [])].reverse()) {
-        try { await this.adapter.remove(folder.id); } catch (error) { console.warn('unable to remove AI-created folder during undo', folder.id, error); }
+      const remaining = action.items.length + (action.createdFolders || []).length;
+      if (!remaining) {
+        // Retain an empty checkpoint in memory if saving stack removal fails.
+        // Retrying it must not replay already restored bookmarks.
+        await StorageAdapter.set(UNDO_KEY, this.undoStack.filter((entry) => entry !== action));
+        this.undoStack.splice(this.undoStack.indexOf(action), 1);
+      } else await this.persistUndoStack();
+      await this.loadBookmarks();
+      this.render();
+      if (remaining) this.showUndo(`仍有 ${remaining} 项未恢复，可重试撤销；原文件夹可能已删除或书签已变更`);
+      else {
+        this.showToast('已撤销上一步操作');
+        $('#undoToast')?.classList.remove('show');
       }
+    } catch (error) {
+      console.warn('undo checkpoint failed', error);
+      this.showUndo('撤销未完成，请重试；恢复进度可能尚未保存，请暂勿关闭页面');
+    } finally {
+      this.undoRunning = false;
     }
-    await this.loadBookmarks();
-    this.render();
-    this.showToast('已撤销上一步操作');
-    $('#undoToast').classList.remove('show');
-    await this.persistUndoStack();
   },
 
   async loadPersistedUndoStack() {
@@ -3610,6 +3665,7 @@ const App = {
     $('#allowCreateFolder').checked = this.settings.ai.allowCreateFolder;
     $('#showFolderTag').checked = this.settings.showFolderTag;
     $('#showDate').checked = this.settings.showDate;
+    $('#remoteFavicons').checked = this.settings.remoteFavicons === true;
     $('#autoGeneratePosters').checked = this.settings.thumbnails?.autoGenerate !== false;
     $('#useRealThumbs').checked = this.settings.thumbnails?.useReal !== false;
     $('#askThumbPermission').checked = this.settings.thumbnails?.askPermission !== false;
@@ -3790,6 +3846,7 @@ const App = {
     this.settings.cardSize = $('#settingsCardSizeSelect')?.value || $('#sizeSelect')?.value || this.settings.cardSize || 'large';
     this.settings.showFolderTag = $('#showFolderTag').checked;
     this.settings.showDate = $('#showDate').checked;
+    this.settings.remoteFavicons = $('#remoteFavicons').checked;
     this.settings.thumbnails = this.settings.thumbnails || {};
     this.settings.thumbnails.autoGenerate = $('#autoGeneratePosters')?.checked !== false;
     this.settings.thumbnails.useReal = $('#useRealThumbs')?.checked !== false;
@@ -4098,7 +4155,7 @@ const App = {
   renderAiResultRow(r) {
     const b = this.bookmarkById.get(String(r.bookmarkId)) || {};
     const thumb = this.getThumbnailForBookmark(b);
-    const img = thumb?.dataUrl || thumb?.imageUrl || faviconUrl(b.url);
+    const img = thumb?.dataUrl || thumb?.imageUrl || (this.settings.remoteFavicons === true ? faviconUrl(b.url) : '') || localBookmarkIconDataUri(b.domain || b.title);
     const checked = r.confidence >= Number(this.settings.ai.applyThreshold ?? 85) ? ' checked' : '';
     const folderLabel = `${r.suggestedFolder || r.newFolderTitle || '—'}${r.createFolder ? '（新建）' : ''}`;
     return `<div class="result-row design-result-row">
@@ -4495,6 +4552,30 @@ const App = {
     this.toastTimer = setTimeout(() => $('#toast').classList.remove('show'), 3000);
   }
 };
+
+// Keep the existing in-memory aliases and legacy cache readable, but persist
+// each image payload once. Metadata remains small and independently addressable.
+function encodeThumbnailCache(cache) {
+  const images = [];
+  const imageIds = new Map();
+  const entries = Object.entries(cache || {}).map(([key, record]) => {
+    if (!record || typeof record !== 'object' || !record.dataUrl) return [key, record];
+    if (!imageIds.has(record.dataUrl)) {
+      imageIds.set(record.dataUrl, images.length);
+      images.push(record.dataUrl);
+    }
+    const { dataUrl, ...metadata } = record;
+    return [key, metadata, imageIds.get(dataUrl)];
+  });
+  return { format: 'bookmarkwall-images-v1', entries, images };
+}
+
+function decodeThumbnailCache(value) {
+  if (value?.format !== 'bookmarkwall-images-v1') return value;
+  return Object.fromEntries(value.entries.map(([key, record, imageId]) => [
+    key, Number.isInteger(imageId) ? { ...record, dataUrl: value.images[imageId] } : record
+  ]));
+}
 
 function deepMerge(target, source) {
   for (const [key, value] of Object.entries(source || {})) {

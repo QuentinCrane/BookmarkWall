@@ -78,7 +78,7 @@ ok(html.includes('assets/onboarding/vue.png'), 'onboarding uses real Vue preview
 ok(!html.includes('mini-poster dark'), 'onboarding no longer uses synthetic mini-poster placeholders');
 
 ok(app.includes('renderLocalCover'), 'homepage uses lightweight local covers before screenshot consent');
-ok(app.includes('siteFaviconUrl'), 'homepage tries real site favicon before local fallback icons');
+ok(app.includes('this.settings.remoteFavicons === true ? siteFaviconUrl'), 'homepage requires opt-in before requesting remote favicons');
 ok(app.includes('localBookmarkIconDataUri'), 'homepage keeps local data-URI icon fallback');
 ok(app.includes('bundledPreviewForBookmark'), 'homepage can show bundled real preview images without network access');
 ok(app.includes('posterAspectClass'), 'app renders selectable landscape/portrait poster classes');
