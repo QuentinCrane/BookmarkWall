@@ -21,6 +21,9 @@ src/motion.js
 
 - 只把 `bookmark.id` 当作身份，临时写入 `view-transition-name`，动画结束（无论成功、失败还是被打断）都清除。
 - 只给视口内、可见面积足够的卡片建立快照，默认最多 28 张，避免大书签库整页截图。
+- 页面根快照一帧切换：默认的整页交叉淡入会让未改动的侧栏、工具栏一起发白，观感像整页闪一下。
+- 已知会离场的卡片带 `leaving` 类，比共享卡片更早淡出，避免旧海报停留在新列表上。
+- 新增卡片保持不命名：实测在更新回调里补写 `view-transition-name` 会让同一次转场中其它分组的快照丢失。
 - `ViewTransition.ready` 拒绝或 `startViewTransition` 抛错时只降级动画，DOM 更新照常提交。
 - 事务进行中调用 `renderMain()` 会延后到 `finished`；渐进式渲染同样等动画结束再补卡片。
 - `prefers-reduced-motion: reduce`、页面隐藏或浏览器不支持该 API 时，直接同步更新。

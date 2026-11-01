@@ -11,6 +11,8 @@
 
   const CARD_SELECTOR = '.poster-card[data-id]';
   const POSTER_NAME = 'bw-poster-flight';
+  const POSTER_CLASS = 'poster';
+  const LEAVING_CLASS = 'poster leaving';
   const RUNNING_FLAG = 'bw-vt-running';
   const DEFAULT_MAX_CARDS = 28;
   // A card must show at least this share of its own area before it is worth a
@@ -144,36 +146,46 @@
       return [...grid.querySelectorAll(CARD_SELECTOR)];
     }
 
-    collect(grid, maxCards) {
-      const cards = this.gridCards(grid);
-      if (!cards.length) return [];
+    _viewport() {
       const view = this.doc && this.doc.defaultView;
-      const viewport = {
+      return {
         width: (view && view.innerWidth) || (this.doc.documentElement && this.doc.documentElement.clientWidth) || 0,
         height: (view && view.innerHeight) || (this.doc.documentElement && this.doc.documentElement.clientHeight) || 0
       };
+    }
+
+    collect(grid, maxCards) {
+      const cards = this.gridCards(grid);
+      if (!cards.length) return [];
+      const viewport = this._viewport();
       if (!viewport.width || !viewport.height) return [];
       return collectCandidates(cards, (card) => card.getBoundingClientRect(), viewport, {
         limit: Number.isFinite(maxCards) ? maxCards : this.maxCards
       });
     }
 
-    assignName(node, name) {
+    assignName(node, name, className = POSTER_CLASS) {
       if (!node || !node.style) return;
       node.style.viewTransitionName = name;
+      // Lets the stylesheet round the flying snapshot and fade leaving cards
+      // faster; ignored by browsers without view-transition-class support.
+      node.style.viewTransitionClass = className;
       this._named.add(node);
     }
 
     clearName(node) {
       if (!node || !node.style) return;
       node.style.viewTransitionName = '';
+      node.style.viewTransitionClass = '';
       this._named.delete(node);
     }
 
     /** Drop every temporary name so the next paint has no leftover identity. */
     releaseNames() {
       this._named.forEach((node) => {
-        if (node && node.style) node.style.viewTransitionName = '';
+        if (!node || !node.style) return;
+        node.style.viewTransitionName = '';
+        node.style.viewTransitionClass = '';
       });
       this._named.clear();
     }
@@ -188,6 +200,8 @@
       if (this.active) this.stats.superseded += 1;
       this._serial += 1;
       this.releaseNames();
+      // The new state is swapped in one frame: cross-fading the page would
+      // double-expose its text and make the dialog look see-through.
       this._flag(true);
       this.active = { token: this._serial, cause, transition: null };
       return this._serial;
@@ -263,11 +277,15 @@
         const node = byId.get(candidate.id);
         if (node) this.assignName(node, candidate.name);
       });
+      // Cards that only exist in the new state deliberately stay unnamed:
+      // naming them mid-update makes Chrome drop the snapshots of unrelated
+      // groups in the same transition, so entries fade with the page instead.
     }
 
     /**
      * Animate a synchronous grid update. Cards keep their identity by bookmark
-     * id; cards that only exist in one of the two states simply fade.
+     * id; cards that only exist in one of the two states are classified through
+     * `survivingIds` so the leaving ones fade out instead of lingering.
      */
     run(options = {}) {
       const { grid, update, cause = 'layout' } = options;
@@ -284,7 +302,15 @@
         return null;
       }
       const token = this._begin(cause);
-      candidates.forEach((candidate) => this.assignName(candidate.node, candidate.name));
+      const survivors = options.survivingIds && typeof options.survivingIds.has === 'function'
+        ? options.survivingIds
+        : null;
+      candidates.forEach((candidate) => {
+        // Cards that will not survive the rebuild only need to leave; holding
+        // them at full opacity would park stale posters on top of the new wall.
+        const leaving = survivors ? !survivors.has(candidate.id) : false;
+        this.assignName(candidate.node, candidate.name, leaving ? LEAVING_CLASS : POSTER_CLASS);
+      });
       let transition;
       try {
         transition = this.doc.startViewTransition(() => {
@@ -362,6 +388,8 @@
   return {
     CARD_SELECTOR,
     POSTER_NAME,
+    POSTER_CLASS,
+    LEAVING_CLASS,
     RUNNING_FLAG,
     DEFAULT_MAX_CARDS,
     DEFAULT_MIN_VISIBLE_RATIO,

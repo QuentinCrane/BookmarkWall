@@ -1079,45 +1079,66 @@ svg.ui-icon{
 }
 
 /* ---- View transitions: shared poster identity -------------------------
-   Only the cards that exist in both states get a temporary name (set from
-   motion.js). Everything else fades through the root snapshot. The old
-   stagger entrance is muted while a snapshot is being taken so the same
-   transform is never driven twice. */
+   Cards that are on screen before the rebuild get a temporary name from
+   motion.js, so the moving group owns the geometry while the old and new
+   snapshots cross-fade inside it. The root is swapped in a single frame:
+   cross-fading it would wash out every untouched pixel of the page. */
 html.bw-vt-running .poster-card{
   animation:none!important;
-  transition:none;
+}
+
+/* The guide is re-created on every render and would be captured mid-entrance,
+   leaving a half-transparent banner in every snapshot. */
+html.bw-vt-running .thumbnail-guide,
+html.bw-vt-running .poster-progress-hud{
+  animation:none!important;
+  opacity:1;
 }
 
 ::view-transition-group(*){
-  animation-duration:440ms;
-  animation-timing-function:var(--ease-out);
+  animation-duration:340ms;
+  animation-timing-function:cubic-bezier(.25,.8,.3,1);
 }
 
-::view-transition-old(*),
+::view-transition-old(*){
+  animation:bw-vt-handover-out 150ms linear both;
+}
+
+/* A card that is about to disappear has nothing to hand over to, so it leaves
+   before the new wall settles instead of lingering on top of it. */
+::view-transition-old(*.leaving){
+  animation:bw-vt-handover-out 110ms linear both;
+}
+
 ::view-transition-new(*){
-  animation-duration:260ms;
-  animation-timing-function:var(--ease-soft);
-}
-
-::view-transition-group(root){
-  animation-duration:320ms;
-  animation-timing-function:var(--ease-out);
+  animation:bw-vt-handover-in 180ms cubic-bezier(.16,1,.3,1) both;
 }
 
 ::view-transition-old(root){
-  animation:bw-vt-fade-out 220ms var(--ease-soft) both;
+  animation:none;
+  opacity:0;
+  mix-blend-mode:normal;
 }
 
 ::view-transition-new(root){
-  animation:bw-vt-fade-in 320ms var(--ease-out) both;
+  animation:none;
+  opacity:1;
+  mix-blend-mode:normal;
 }
 
-@keyframes bw-vt-fade-out{
+/* Keep the poster silhouette and its elevation while it travels. */
+::view-transition-image-pair(*.poster){
+  overflow:clip;
+  border-radius:var(--poster-radius);
+  box-shadow:var(--shadow-card);
+}
+
+@keyframes bw-vt-handover-out{
   from{opacity:1}
   to{opacity:0}
 }
 
-@keyframes bw-vt-fade-in{
+@keyframes bw-vt-handover-in{
   from{opacity:0}
   to{opacity:1}
 }

@@ -160,13 +160,15 @@ async function testRunAnimatesMatchingCards() {
   await tick();
   ok(updates === 1, 'the update callback runs inside the transition');
   ok(grid.items[0].style.viewTransitionName === viewTransitionNameFor('2'), 'the same bookmark id keeps the same name after the re-render');
-  ok(!grid.items[1].style.viewTransitionName, 'newly added cards stay unnamed so they can fade in');
+  ok(!grid.items[1].style.viewTransitionName, 'cards that only appear in the new state stay unnamed so Chrome keeps the other snapshots');
+  ok(grid.items[0].style.viewTransitionClass === 'poster', 'named cards carry the poster class for rounded snapshots');
   ok(coordinator.isRunning(), 'the transaction stays open until the animation settles');
 
   doc.finishTransition();
   await tick();
   ok(!coordinator.isRunning(), 'the transaction settles when the transition finishes');
   ok(!before[1].style.viewTransitionName && !grid.items[0].style.viewTransitionName, 'temporary names are cleared after the transition');
+  ok(!grid.items[0].style.viewTransitionClass, 'the poster class is cleared together with the name');
   ok(!doc.documentElement.classList.contains(motion.RUNNING_FLAG), 'the running flag is removed after settling');
 }
 
@@ -250,6 +252,24 @@ async function testDeferredWorkAndOverlap() {
   ok(flushed === 1, 'deferred work runs once the snapshot settles');
 }
 
+async function testLeavingCards() {
+  const doc = makeDoc({ manualFinish: true });
+  const before = [makeCard('1', rect(20, 20, 200, 150)), makeCard('2', rect(20, 300, 200, 150))];
+  const grid = makeGrid(before);
+  const coordinator = new MotionCoordinator(doc, { watchdogMs: 0 });
+  coordinator.run({
+    grid,
+    cause: 'folder',
+    survivingIds: new Set(['2']),
+    update: () => { grid.items = [makeCard('2', rect(20, 20, 200, 150))]; }
+  });
+  ok(before[0].style.viewTransitionClass === motion.LEAVING_CLASS, 'cards that leave the view fade out instead of lingering over the new wall');
+  ok(before[1].style.viewTransitionClass === motion.POSTER_CLASS, 'cards that survive keep the shared poster class');
+  doc.finishTransition();
+  await tick();
+  ok(!before[0].style.viewTransitionClass && !before[1].style.viewTransitionClass, 'leaving and shared classes are cleared together');
+}
+
 async function testMorph() {
   const doc = makeDoc({ manualFinish: true });
   const shot = makeCard('1', rect(20, 20, 200, 150));
@@ -304,6 +324,7 @@ async function main() {
   await testFallbacks();
   await testThrowAndAbort();
   await testDeferredWorkAndOverlap();
+  await testLeavingCards();
   await testMorph();
   testAssetsWired();
   console.log('Motion policy tests passed.');

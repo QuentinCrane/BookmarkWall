@@ -750,21 +750,25 @@ const App = {
 
   // Runs a state change plus its grid re-render inside one view transition.
   // Falls back to a plain synchronous update when the browser cannot animate.
+  visibleBookmarkIdSet() {
+    return new Set(this.getVisibleBookmarks().map((bookmark) => String(bookmark.id)));
+  },
+
   runLayoutMotion(cause, mutate) {
+    // State first: the motion layer needs to know which cards will survive the
+    // rebuild before it takes the old snapshot. Nothing paints until renderMain.
+    mutate();
     const motion = this.motion;
     const grid = $('#grid');
     if (!motion || !grid || !motion.canAnimate()) {
-      mutate();
       this.renderMain();
       return null;
     }
     return motion.run({
       grid,
       cause,
-      update: () => {
-        mutate();
-        this.renderMain();
-      }
+      survivingIds: this.visibleBookmarkIdSet(),
+      update: () => this.renderMain()
     });
   },
 
@@ -1392,9 +1396,14 @@ const App = {
     const motion = this.motion;
     const grid = $('#grid');
     if (motion && grid && motion.canAnimate()) {
-      // Shared posters move to their new place; the sidebar crossfades with the
-      // rest of the root snapshot instead of rebuilding the wall twice.
-      motion.run({ grid, cause: 'folder', update: () => this.render() });
+      // Shared posters move to their new place; everything else is swapped in
+      // the same frame instead of rebuilding the wall twice.
+      motion.run({
+        grid,
+        cause: 'folder',
+        survivingIds: this.visibleBookmarkIdSet(),
+        update: () => this.render()
+      });
       return;
     }
     this.render();
