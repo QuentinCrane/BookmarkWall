@@ -2834,7 +2834,7 @@ const App = {
     hud.classList.toggle('minimized', minimized);
     hud.innerHTML = `<div class="poster-progress-head">
       <span class="poster-progress-orb">${safePct}%</span>
-      <div><strong>${escapeHtml(hudTitle)}</strong><small>${escapeHtml(text || '准备中')}${eta ? ` · ${escapeHtml(eta)}` : ''}</small></div>
+      <div><strong>${escapeHtml(hudTitle)}${eta ? `<span class="poster-progress-eta">${escapeHtml(eta)}</span>` : ''}</strong><small>${escapeHtml(text || '准备中')}</small></div>
       <div class="poster-progress-controls">
         <button type="button" class="poster-progress-toggle" aria-label="${minimized ? '展开进度窗' : '缩小进度窗'}">${iconSvg(minimized ? 'expand' : 'minimize')}</button>
         <button type="button" class="poster-progress-close" aria-label="关闭进度窗">${iconSvg('close')}</button>
