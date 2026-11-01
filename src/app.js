@@ -302,6 +302,12 @@ const App = {
   undoStack: [],
   posterQueueRunning: false,
   posterAbort: false,
+  posterQueueState: 'idle',
+  posterQueueStartedAt: 0,
+  posterConcurrencyCap: 4,
+  posterConcurrencyLimit: 4,
+  posterConsecutiveFailures: 0,
+  posterConsecutiveSuccesses: 0,
   posterStats: { done: 0, total: 0, success: 0, failed: 0 },
   activeCaptureWindows: new Set(),
   activeCaptureTabs: new Set(),
@@ -321,6 +327,8 @@ const App = {
   posterHudDocked: false,
   posterHudPayload: null,
   posterRenderTimer: 0,
+  posterNeedsFullRefresh: false,
+  pendingPosterCards: new Set(),
   posterHudRenderKey: '',
   posterHudRenderedDocked: false,
   posterHudRenderedMinimized: false,
@@ -328,6 +336,9 @@ const App = {
   thumbnailCacheDirty: false,
   thumbnailCacheSaveTimer: 0,
   thumbnailCacheSavePromise: null,
+  // Record payload sizes are stable per object, and records are replaced (not
+  // mutated) when a poster changes, so a WeakMap keeps accounting O(1).
+  thumbnailBytesCache: new WeakMap(),
   bookmarkById: new Map(),
   duplicateBookmarkIds: new Set(),
   duplicateGroupCount: 0,
@@ -1467,6 +1478,9 @@ const App = {
       : '';
     grid.innerHTML = guide + (initialCards || this.renderEmptyState()) + progress;
     this.indexRenderedCards(grid);
+    // The wall was just rebuilt from the cache, so queued single-card patches
+    // are already reflected.
+    this.pendingPosterCards.clear();
     if (initialCount < list.length) {
       const startProgressive = () => this.scheduleProgressiveCardRender(list, initialCount, this.mainRenderToken);
       // Appending the next batch mid-flight would move cards that are already
@@ -1538,9 +1552,12 @@ const App = {
   },
 
   scheduleVisiblePosterGeneration() {
-    if (this.posterQueueRunning || this.settings.thumbnails?.autoGenerate === false || !this.hasPosterGenerationConsent()) return;
+    if (this.posterQueueRunning || this.posterQueueState === 'paused') return;
+    if (this.settings.thumbnails?.autoGenerate === false || this.settings.thumbnails?.autoPaused === true) return;
+    if (!this.hasPosterGenerationConsent()) return;
     clearTimeout(this.posterScheduleTimer);
     this.posterScheduleTimer = setTimeout(() => {
+      if (this.posterQueueRunning || this.posterQueueState === 'paused') return;
       // Identify all visible bookmarks that still need a poster.
       const candidates = this.getVisibleBookmarks().filter((b) => this.needsPosterGeneration(b));
       // Automatic work stays bounded so a large library does not create one huge,
@@ -1591,6 +1608,15 @@ const App = {
     }
     this.hidePosterProgressHud();
     if (!missing && generated) return '';
+    if (this.settings.thumbnails?.autoPaused) {
+      const workers = clampConcurrency(this.settings.thumbnails?.concurrent || 4);
+      return `<div class="thumbnail-guide design-pill paused${guideStateClass}">
+        ${guideControls}
+        <div class="guide-status"><span class="progress-dot warning" style="--p:${progress}"></span><div class="guide-copy"><strong>自动截图已暂停</strong><span>还有 ${missing} 个书签没有真实海报。继续后会在后台按 ${workers} 路并发补齐，期间可以正常浏览。</span></div></div>
+        <div class="guide-meter"><i style="width:${progress}%"></i></div>
+        <div class="guide-actions"><button id="guideResumeAuto" class="primary">继续自动截图</button><button id="guideLearnThumbs" class="ghost">查看引导</button></div>
+      </div>`;
+    }
     if (!this.hasPosterGenerationConsent()) {
       const localCount = list.length - screenshotCount;
       return `<div class="thumbnail-guide design-pill consent-needed${guideStateClass}">
@@ -1624,6 +1650,7 @@ const App = {
   bindThumbnailGuideEvents() {
     $('#guideMinimize')?.addEventListener('click', () => this.toggleThumbnailGuideMinimized());
     $('#guideDismiss')?.addEventListener('click', () => this.dismissThumbnailGuide());
+    $('#guideResumeAuto')?.addEventListener('click', () => this.resumeAutoPosters());
     $('#guideGeneratePosters')?.addEventListener('click', () => {
       if (!this.hasPosterGenerationConsent()) {
         this.maybeShowOnboarding(true);
@@ -1665,6 +1692,7 @@ const App = {
     this.settings.onboarding.lastShownAt = Date.now();
     this.settings.thumbnails = this.settings.thumbnails || {};
     this.settings.thumbnails.autoGenerate = true;
+    this.settings.thumbnails.autoPaused = false;
     await this.saveSettings();
   },
 
@@ -1796,7 +1824,7 @@ const App = {
     const failure = this.thumbnailFailureState(thumb);
     const thumbLabel = this.thumbnailSourceLabel(thumb);
     const poster = hasPosterImage
-      ? `<div class="poster-shot has-real source-${escapeHtml(thumb.source || 'poster')}">${failure.badge}<img class="poster-img" src="${escapeHtml(imageSrc)}" alt="${escapeHtml(bookmark.title || '')}" loading="lazy"><div class="poster-glass"><span>${escapeHtml(thumbLabel || domain)}</span></div></div>`
+      ? `<div class="poster-shot has-real source-${escapeHtml(thumb.source || 'poster')}">${failure.badge}<img class="poster-img" src="${escapeHtml(imageSrc)}" alt="${escapeHtml(bookmark.title || '')}" loading="lazy" decoding="async"><div class="poster-glass"><span>${escapeHtml(thumbLabel || domain)}</span></div></div>`
       : this.renderLocalCover(bookmark, domain, failure.badge);
     const localIcon = localBookmarkIconDataUri(domain || bookmark.title || 'bookmark');
     const realIcon = (this.settings.remoteFavicons === true ? siteFaviconUrl(bookmark.url) : '') || localIcon;
@@ -1818,6 +1846,25 @@ const App = {
         </div>
       </div>
     </article>`;
+  },
+
+  // Single-card refresh for the poster queue. Rebuilding the whole wall after
+  // every captured screenshot was the main source of jank during a batch.
+  patchCard(bookmarkId) {
+    const id = String(bookmarkId);
+    const card = this.cardElementById.get(id);
+    const bookmark = this.bookmarkById.get(id);
+    if (!card || !bookmark || !card.isConnected) return false;
+    const index = Number(card.style.getPropertyValue('--stagger')) || 0;
+    const holder = document.createElement('div');
+    holder.innerHTML = this.renderCard(bookmark, index);
+    const next = holder.firstElementChild;
+    if (!next) return false;
+    const hadFocus = document.activeElement === card;
+    card.replaceWith(next);
+    this.cardElementById.set(id, next);
+    if (hadFocus && next.isConnected) next.focus({ preventScroll: true });
+    return true;
   },
 
   renderLocalCover(bookmark, domain, statusBadge = '') {
@@ -1874,13 +1921,16 @@ const App = {
     };
     this.thumbnailCache[String(bookmark.id)] = record;
     this.thumbnailCache[`url:${normalizedUrl}`] = record;
-    this.scheduleThumbnailCacheSave();
+    this.scheduleThumbnailCacheSave(this.posterQueueState === 'running' ? 8000 : 900);
     return record;
   },
 
   scheduleThumbnailCacheSave(delayMs = 900) {
     this.thumbnailCacheDirty = true;
-    clearTimeout(this.thumbnailCacheSaveTimer);
+    // A running queue produces a poster every few hundred ms; each save
+    // re-serialises the whole cache, so keep the first tick and let it coalesce
+    // instead of resetting the timer forever or writing on every capture.
+    if (this.thumbnailCacheSaveTimer) return;
     this.thumbnailCacheSaveTimer = setTimeout(() => {
       this.thumbnailCacheSaveTimer = 0;
       this.flushThumbnailCacheSave().catch((err) => console.warn('thumbnail cache save failed', err));
@@ -1931,6 +1981,7 @@ const App = {
     // Guard every automatic entry point with explicit user consent.
     if (!this.hasPosterGenerationConsent()) return;
     if (this.posterQueueRunning || this.autoPosterStarted && reason === 'initial') return;
+    if (this.settings.thumbnails?.autoPaused === true && reason !== 'resume') return;
     this.autoPosterStarted = true;
     if (this.settings.thumbnails?.autoGenerate === false) return;
     const list = this.getVisibleBookmarks().filter((b) => this.needsPosterGeneration(b));
@@ -1945,6 +1996,10 @@ const App = {
       this.showToast('请先阅读引导并点击“开始生成真实海报”，确认后才会并发截图');
       return;
     }
+    this.settings.thumbnails = this.settings.thumbnails || {};
+    this.settings.thumbnails.autoPaused = false;
+    this.posterQueueState = 'idle';
+    this.saveSettings();
     const list = this.getVisibleBookmarks().filter((b) => b.url && (force || this.needsPosterGeneration(b)));
     if (!list.length) { this.showToast('当前海报墙已经有真实截图或无需重新生成'); return; }
     const limit = this.posterLimitForBatch(this.settings.thumbnails?.visibleLimit, POSTER_VISIBLE_LIMIT, list.length);
@@ -2037,17 +2092,47 @@ const App = {
     await this.generateScreenshotPosters(targets, options);
   },
 
-  queuePosterGridRefresh(delayMs = 900) {
+  queuePosterGridRefresh(bookmarkId, delayMs = 240) {
+    if (bookmarkId !== undefined && bookmarkId !== null) this.pendingPosterCards.add(String(bookmarkId));
+    else this.posterNeedsFullRefresh = true;
     if (this.posterRenderTimer) return;
     this.posterRenderTimer = setTimeout(() => {
       this.posterRenderTimer = 0;
-      if (this.bookmarksLoaded) this.renderMain();
-    }, Math.max(180, delayMs));
+      this.flushPosterGridRefresh();
+    }, Math.max(120, delayMs));
   },
 
   flushPosterGridRefresh() {
     clearTimeout(this.posterRenderTimer);
     this.posterRenderTimer = 0;
+    const ids = [...this.pendingPosterCards];
+    const full = this.posterNeedsFullRefresh;
+    this.pendingPosterCards.clear();
+    this.posterNeedsFullRefresh = false;
+    if (!this.bookmarksLoaded || (!ids.length && !full)) return;
+    const run = () => {
+      if (full) this.renderMain();
+      else ids.forEach((id) => this.patchCard(id));
+    };
+    const motion = this.motion;
+    if (motion && motion.isRunning() && !motion.isUpdating()) motion.afterSettled(run);
+    else run();
+  },
+
+  // Refreshes only the status banner at the top of the wall, without touching
+  // the cards. Used when the queue starts, pauses or stops.
+  refreshThumbnailGuide() {
+    const grid = $('#grid');
+    if (!grid || !this.bookmarksLoaded) return;
+    const html = this.renderThumbnailGuide(this.getVisibleBookmarks());
+    const current = $('.thumbnail-guide', grid);
+    if (!html) {
+      current?.remove();
+      return;
+    }
+    if (current) current.outerHTML = html;
+    else grid.insertAdjacentHTML('afterbegin', html);
+    this.bindThumbnailGuideEvents();
   },
 
   canUseScreenshotApi() {
@@ -2058,23 +2143,33 @@ const App = {
     if (!bookmarks?.length || this.posterQueueRunning) return;
     this.posterQueueRunning = true;
     this.posterAbort = false;
+    this.posterQueueState = 'running';
+    this.posterQueueStartedAt = Date.now();
     this.resetPosterHudState();
     this.posterStats = { done: 0, total: bookmarks.length, success: 0, failed: 0, screenshot: 0, fallback: 0 };
-    this.renderMain();
+    this.refreshThumbnailGuide();
     if (this.settings.thumbnails?.askPermission !== false) {
       const granted = await this.ensureScreenshotPermissions({ userInitiated: options.userInitiated === true, strategy: 'og-first' });
       if (!granted) {
         this.posterQueueRunning = false;
         this.posterAbort = false;
+        this.posterQueueState = 'idle';
         this.renderMain();
         this.showToast('未授予网页访问权限，已停止网页封面生成');
         return;
       }
     }
     const concurrent = clampConcurrency(this.settings.thumbnails?.concurrent || 4);
+    const initialConcurrency = this.adaptiveConcurrencyLimit(concurrent);
+    this.posterConcurrencyCap = initialConcurrency;
+    this.posterConcurrencyLimit = initialConcurrency;
+    this.posterConsecutiveFailures = 0;
+    this.posterConsecutiveSuccesses = 0;
     let cursor = 0;
-    const worker = async () => {
+    const worker = async (workerId) => {
       while (cursor < bookmarks.length && !this.posterAbort) {
+        if (this.posterQueueState === 'paused') { await delay(220); continue; }
+        if (workerId >= this.posterConcurrencyLimit) { await delay(260); continue; }
         const bookmark = bookmarks[cursor++];
         try {
           const record = await this.fetchPosterForBookmark(bookmark);
@@ -2095,13 +2190,13 @@ const App = {
             done: this.posterStats.done,
             total: bookmarks.length
           });
-          this.queuePosterGridRefresh(options.silent ? 1400 : 800);
+          this.queuePosterGridRefresh(bookmark.id, options.silent ? 900 : 500);
         }
       }
     };
     let queueError = null;
     try {
-      const workers = Array.from({ length: Math.min(concurrent, bookmarks.length) }, () => worker().catch((error) => {
+      const workers = Array.from({ length: Math.min(initialConcurrency, bookmarks.length) }, (_, index) => worker(index).catch((error) => {
         this.posterAbort = true;
         throw error;
       }));
@@ -2109,8 +2204,10 @@ const App = {
       queueError = outcomes.find((outcome) => outcome.status === 'rejected')?.reason || null;
       if (queueError) console.warn('poster generation stopped', queueError);
     } finally {
+      const stopped = this.posterQueueState === 'stopped';
       this.posterQueueRunning = false;
       this.posterAbort = false;
+      this.posterQueueState = stopped ? 'stopped' : 'idle';
       this.flushPosterGridRefresh();
       try { await this.flushThumbnailCacheSave(); }
       catch (err) { console.warn('thumbnail cache save failed', err); }
@@ -2137,14 +2234,21 @@ const App = {
     }
     this.posterQueueRunning = true;
     this.posterAbort = false;
+    this.posterQueueState = 'running';
+    this.posterQueueStartedAt = Date.now();
     this.resetPosterHudState();
     this.posterStats = { done: 0, total: targets.length, success: 0, failed: 0, screenshot: 0, fallback: 0, cdp: 0, window: 0, workers: 0 };
-    this.renderMain();
+    this.refreshThumbnailGuide();
     if (!options.silent) this.showScreenshotProgressModal(targets.length);
     let originalTab = null;
     const workerTemps = new Map();
     const requestedConcurrency = clampConcurrency(this.settings.thumbnails?.concurrent || 4);
     const concurrency = this.captureConcurrencyForStrategy(strategy, requestedConcurrency, targets.length);
+    this.posterConcurrencyCap = concurrency;
+    this.posterConcurrencyLimit = this.adaptiveConcurrencyLimit(concurrency);
+    this.posterConsecutiveFailures = 0;
+    this.posterConsecutiveSuccesses = 0;
+    const originLocks = new Map();
     let permissionDenied = false;
     let cursor = 0;
 
@@ -2155,32 +2259,36 @@ const App = {
       return item;
     };
 
+    // One capture per origin at a time: parallel workers hitting the same site
+    // slow each other down and trip more rate limits than they save.
+    const acquireOrigin = async (origin) => {
+      while (!this.posterAbort && (originLocks.get(origin) || 0) > 0) await delay(120);
+      originLocks.set(origin, (originLocks.get(origin) || 0) + 1);
+    };
+    const releaseOrigin = (origin) => {
+      const remaining = (originLocks.get(origin) || 1) - 1;
+      if (remaining > 0) originLocks.set(origin, remaining);
+      else originLocks.delete(origin);
+    };
+
     const worker = async (workerId) => {
-      this.posterStats.workers = concurrency;
       while (!this.posterAbort) {
+        if (this.posterQueueState === 'paused') { await delay(220); continue; }
+        // Extra workers stay parked until the adaptive limit lets them in again.
+        if (workerId >= this.posterConcurrencyLimit) { await delay(260); continue; }
         const bookmark = nextTarget();
         if (!bookmark) break;
-        this.updateScreenshotProgress(this.posterStats.done, targets.length, bookmark, `${this.describeCaptureStep(strategy)} · Worker ${workerId + 1}/${concurrency}`);
+        this.posterStats.workers = this.posterConcurrencyLimit;
+        this.updateScreenshotProgress(this.posterStats.done, targets.length, bookmark, `${this.describeCaptureStep(strategy)} · Worker ${workerId + 1}/${this.posterConcurrencyLimit}`);
+        const origin = safeOrigin(bookmark.url);
+        await acquireOrigin(origin);
+        let captured = false;
         try {
-          const result = await this.captureBookmarkWithStrategy(
-            bookmark,
-            strategy,
-            () => workerTemps.get(workerId),
-            async () => {
-              const temp = await this.createCaptureWindow();
-              workerTemps.set(workerId, temp);
-              return temp;
-            },
-            async () => {
-              const temp = workerTemps.get(workerId);
-              workerTemps.delete(workerId);
-              if (temp?.windowId != null) await this.removeWindowSafe(temp.windowId);
-            }
-          );
-          await this.validateCapturedPosterResult(result);
+          const result = await this.capturePosterWithRetry(bookmark, strategy, workerId, workerTemps);
           await this.saveThumbnailForBookmark(bookmark, result.dataUrl, result.source || 'screenshot');
           this.posterStats.success += 1;
           this.posterStats.screenshot += 1;
+          captured = true;
           if (result.engine === 'cdp') this.posterStats.cdp += 1;
           if (result.engine === 'window') this.posterStats.window += 1;
         } catch (err) {
@@ -2197,9 +2305,11 @@ const App = {
             this.posterStats.failed += 1;
           }
         } finally {
+          releaseOrigin(origin);
           this.posterStats.done += 1;
+          this.recordPosterOutcome(captured);
           this.updateScreenshotProgress(this.posterStats.done, targets.length, bookmark, '正在海报化处理并写入本地缓存');
-          this.queuePosterGridRefresh(options.silent ? 1400 : 800);
+          this.queuePosterGridRefresh(bookmark.id, options.silent ? 900 : 500);
           if (strategy !== 'debugger-cdp') await delay(520);
         }
       }
@@ -2220,12 +2330,15 @@ const App = {
       }
       await Promise.all(Array.from({ length: concurrency }, (_, index) => worker(index)));
     } finally {
+      const stopped = this.posterQueueState === 'stopped';
       const interrupted = permissionDenied || this.posterAbort;
       await Promise.all([...workerTemps.values()].map((temp) => temp?.windowId ? this.removeWindowSafe(temp.windowId) : Promise.resolve()));
       await this.cleanupActiveCaptureSurfaces();
       if (originalTab?.id) { try { chrome.tabs.update(originalTab.id, { active: true }); } catch (_) {} }
       this.posterQueueRunning = false;
       this.posterAbort = false;
+      // "stopped" survives the run so a later render cannot silently restart it.
+      this.posterQueueState = stopped ? 'stopped' : 'idle';
       this.flushPosterGridRefresh();
       try { await this.flushThumbnailCacheSave(); }
       catch (err) { console.warn('thumbnail cache save failed', err); }
@@ -2237,13 +2350,13 @@ const App = {
             show: true,
             pct: targets.length ? Math.round(this.posterStats.done / targets.length * 100) : 0,
             title: permissionDenied ? '未开始生成海报' : '海报生成已停止',
-            text: `已处理 ${this.posterStats.done} / ${targets.length}`,
+            text: `已处理 ${this.posterStats.done} / ${targets.length}${stopped ? '，可在提示条里继续' : ''}`,
             done: this.posterStats.done,
             total: targets.length
           });
           this.hidePosterProgressHud(900);
         } else {
-          this.updateScreenshotProgress(targets.length, targets.length, null, `完成：并发 ${concurrency}，CDP ${this.posterStats.cdp || 0}，窗口 ${this.posterStats.window || 0}，降级标记 ${this.posterStats.fallback || 0}，失败 ${this.posterStats.failed}`);
+          this.updateScreenshotProgress(targets.length, targets.length, null, `完成：并发 ${this.posterConcurrencyCap}，CDP ${this.posterStats.cdp || 0}，窗口 ${this.posterStats.window || 0}，降级标记 ${this.posterStats.fallback || 0}，失败 ${this.posterStats.failed}`);
           this.hidePosterProgressHud(1800);
           this.showToast(`真实海报 ${this.posterStats.screenshot} 个，降级并标记 ${this.posterStats.fallback} 个`);
         }
@@ -2265,6 +2378,67 @@ const App = {
     if (strategy === 'active-tabs') return 1;
     if (strategy === 'repair-ladder') return Math.min(2, base);
     return base;
+  },
+
+  // Low-memory machines get a smaller starting budget; everything else starts
+  // at the configured value and adapts from there.
+  adaptiveConcurrencyLimit(configured) {
+    const memory = Number(globalThis.navigator?.deviceMemory) || 0;
+    if (memory && memory <= 2) return Math.max(1, Math.min(configured, 2));
+    return Math.max(1, configured);
+  },
+
+  // Consecutive failures shrink the pool so a broken site cannot keep dragging
+  // the whole queue down; a run of successes grows it back to the cap.
+  recordPosterOutcome(captured) {
+    if (captured) {
+      this.posterConsecutiveFailures = 0;
+      this.posterConsecutiveSuccesses = (this.posterConsecutiveSuccesses || 0) + 1;
+      if (this.posterConsecutiveSuccesses >= 5 && this.posterConcurrencyLimit < this.posterConcurrencyCap) {
+        this.posterConcurrencyLimit += 1;
+        this.posterConsecutiveSuccesses = 0;
+      }
+      return;
+    }
+    this.posterConsecutiveSuccesses = 0;
+    this.posterConsecutiveFailures = (this.posterConsecutiveFailures || 0) + 1;
+    if (this.posterConsecutiveFailures >= 2 && this.posterConcurrencyLimit > 1) {
+      this.posterConcurrencyLimit -= 1;
+      this.posterConsecutiveFailures = 0;
+    }
+  },
+
+  // One retry for network-ish failures. A rejected poster (blank page, strip
+  // crop) is deterministic, so retrying it would only waste a screenshot slot.
+  async capturePosterWithRetry(bookmark, strategy, workerId, workerTemps, attempts = 2) {
+    const maxAttempts = strategy === 'repair-ladder' ? 1 : attempts;
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const result = await this.captureBookmarkWithStrategy(
+          bookmark,
+          strategy,
+          () => workerTemps.get(workerId),
+          async () => {
+            const temp = await this.createCaptureWindow();
+            workerTemps.set(workerId, temp);
+            return temp;
+          },
+          async () => {
+            const temp = workerTemps.get(workerId);
+            workerTemps.delete(workerId);
+            if (temp?.windowId != null) await this.removeWindowSafe(temp.windowId);
+          }
+        );
+        await this.validateCapturedPosterResult(result);
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (attempt >= maxAttempts - 1 || this.posterAbort || !isTransientCaptureError(error)) break;
+        await delay(700 + attempt * 500);
+      }
+    }
+    throw lastError;
   },
 
   async captureBookmarkWithStrategy(bookmark, strategy, getTemp, createTemp, discardTemp) {
@@ -2620,16 +2794,21 @@ const App = {
     if (this.posterHudDismissed) return;
     const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     const workers = this.posterStats.workers || clampConcurrency(this.settings.thumbnails?.concurrent || 4);
+    const paused = this.posterQueueState === 'paused';
+    const eta = paused ? '' : this.posterEtaText();
+    const hudTitle = paused ? '已暂停生成海报' : title;
     const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
     const renderKey = [
       safePct,
-      title,
+      hudTitle,
       text,
       done || 0,
       total || 0,
       workers,
       this.posterStats.success || this.posterStats.screenshot || 0,
       this.posterStats.failed || 0,
+      paused ? 1 : 0,
+      eta,
       this.posterHudDocked ? 1 : 0,
       this.posterHudMinimized ? 1 : 0
     ].join('|');
@@ -2655,7 +2834,7 @@ const App = {
     hud.classList.toggle('minimized', minimized);
     hud.innerHTML = `<div class="poster-progress-head">
       <span class="poster-progress-orb">${safePct}%</span>
-      <div><strong>${escapeHtml(title)}</strong><small>${escapeHtml(text || '准备中')}</small></div>
+      <div><strong>${escapeHtml(hudTitle)}</strong><small>${escapeHtml(text || '准备中')}${eta ? ` · ${escapeHtml(eta)}` : ''}</small></div>
       <div class="poster-progress-controls">
         <button type="button" class="poster-progress-toggle" aria-label="${minimized ? '展开进度窗' : '缩小进度窗'}">${iconSvg(minimized ? 'expand' : 'minimize')}</button>
         <button type="button" class="poster-progress-close" aria-label="关闭进度窗">${iconSvg('close')}</button>
@@ -2669,10 +2848,18 @@ const App = {
         <span>成功 ${this.posterStats.success || this.posterStats.screenshot || 0}</span>
         <span>失败 ${this.posterStats.failed || 0}</span>
       </div>
-      <div class="poster-progress-actions"><button type="button" class="ghost" id="posterHudStop">停止</button></div>
+      <div class="poster-progress-actions">
+        <button type="button" class="ghost" id="posterHudPause">${paused ? '继续' : '暂停'}</button>
+        <button type="button" class="ghost" id="posterHudStop">停止</button>
+      </div>
     </div>`;
     hud.classList.add('show');
     $('#posterHudStop', hud)?.addEventListener('click', () => this.stopPosterGeneration('正在停止截图队列，并关闭临时截图窗口'));
+    $('#posterHudPause', hud)?.addEventListener('click', () => {
+      if (this.posterQueueState === 'paused') this.resumePosterGeneration();
+      else this.pausePosterGeneration();
+      this.updatePosterProgressHud({ show: true, pct: safePct, title, text, done, total });
+    });
     $('.poster-progress-toggle', hud)?.addEventListener('click', () => this.togglePosterProgressHudMinimized());
     $('.poster-progress-close', hud)?.addEventListener('click', () => this.dismissPosterProgressHud());
   },
@@ -2696,14 +2883,23 @@ const App = {
     if (!dock) return;
     const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     dock.style.setProperty('--progress', `${safePct}%`);
+    const paused = this.posterQueueState === 'paused';
+    const dockTitle = paused ? '已暂停生成海报' : title;
     dock.innerHTML = `<button type="button" class="poster-dock-main" id="posterDockExpand" aria-label="展开海报进度窗">
       <span class="poster-dock-orb">${safePct}%</span>
-      <span class="poster-dock-copy"><strong>${escapeHtml(shorten(title, 18))}</strong><small>${escapeHtml(done && total ? `${done}/${total} · 并发 ${workers || '-'}` : text || '准备中')}</small></span>
+      <span class="poster-dock-copy"><strong>${escapeHtml(shorten(dockTitle, 18))}</strong><small>${escapeHtml(done && total ? `${done}/${total} · 并发 ${workers || '-'}` : text || '准备中')}</small></span>
     </button>
-    <button type="button" class="poster-dock-stop" id="posterDockStop" aria-label="停止海报生成">停止</button>`;
+    <button type="button" class="poster-dock-stop" id="posterDockStop" aria-label="${paused ? '继续海报生成' : '停止海报生成'}">${paused ? '继续' : '停止'}</button>`;
     dock.classList.add('show');
     $('#posterDockExpand', dock)?.addEventListener('click', () => this.expandPosterProgressHudFromDock());
-    $('#posterDockStop', dock)?.addEventListener('click', () => this.stopPosterGeneration('正在停止截图队列，并关闭临时截图窗口'));
+    $('#posterDockStop', dock)?.addEventListener('click', () => {
+      if (this.posterQueueState === 'paused') {
+        this.resumePosterGeneration();
+        this.updatePosterTopbarDock({ pct, title, text, done, total, workers });
+        return;
+      }
+      this.stopPosterGeneration('正在停止截图队列，并关闭临时截图窗口');
+    });
   },
 
   hidePosterTopbarDock() {
@@ -3218,9 +3414,54 @@ const App = {
   },
 
   async stopPosterGeneration(message = '正在停止截图队列，并关闭临时截图窗口') {
+    const wasRunning = this.posterQueueRunning;
     this.posterAbort = true;
+    this.posterQueueState = 'stopped';
+    // Sticky for the session: without this, the next grid render would schedule
+    // another automatic batch a second later and the stop button would look broken.
+    this.settings.thumbnails = this.settings.thumbnails || {};
+    this.settings.thumbnails.autoPaused = true;
+    this.saveSettings();
     this.showToast(message);
     await this.cleanupActiveCaptureSurfaces();
+    if (!wasRunning) {
+      this.posterAbort = false;
+      this.refreshThumbnailGuide();
+    }
+  },
+
+  pausePosterGeneration() {
+    if (!this.posterQueueRunning || this.posterQueueState !== 'running') return;
+    this.posterQueueState = 'paused';
+    this.showToast('已暂停自动截图，可随时继续');
+    this.updateScreenshotProgress(this.posterStats.done, this.posterStats.total, null, '已暂停，等待继续');
+  },
+
+  resumePosterGeneration() {
+    if (this.posterQueueState !== 'paused') return;
+    this.posterQueueState = 'running';
+    this.showToast('继续生成海报');
+    this.updateScreenshotProgress(this.posterStats.done, this.posterStats.total, null, '继续生成');
+  },
+
+  // "停止" keeps the auto queue off until the user asks for it again here.
+  async resumeAutoPosters() {
+    this.settings.thumbnails = this.settings.thumbnails || {};
+    this.settings.thumbnails.autoPaused = false;
+    this.settings.thumbnails.autoGenerate = true;
+    this.posterQueueState = 'idle';
+    await this.saveSettings();
+    this.refreshThumbnailGuide();
+    await this.kickoffAutoPosters('resume');
+  },
+
+  posterEtaText() {
+    const done = this.posterStats?.done || 0;
+    const total = this.posterStats?.total || 0;
+    if (!done || !total || done >= total || !this.posterQueueStartedAt) return '';
+    const elapsed = Date.now() - this.posterQueueStartedAt;
+    if (elapsed < 2000) return '';
+    return formatEta((elapsed / done) * (total - done));
   },
 
   getCurrentTabSafe() {
@@ -3319,7 +3560,7 @@ const App = {
   thumbnailCacheStats(cache = this.thumbnailCache) {
     const entries = Object.entries(cache || {}).filter(([key, value]) => key !== '__schemaVersion' && value && typeof value === 'object');
     const recordIds = new Set(entries.map(([key, value]) => value.bookmarkId || value.url || key));
-    const bytes = new Blob([JSON.stringify(encodeThumbnailCache(cache))]).size;
+    const bytes = entries.reduce((sum, [, value]) => sum + thumbnailRecordBytes(value, this.thumbnailBytesCache), 0);
     return { entries: entries.length, records: recordIds.size, bytes };
   },
 
@@ -3337,11 +3578,14 @@ const App = {
       if (!groups.has(recordKey)) groups.set(recordKey, []);
       groups.get(recordKey).push(entry);
     }
+    // Sizes come from the payload strings directly. Serialising every group just
+    // to measure it used to cost ~0.5s per save on a 1000-bookmark cache, and a
+    // save happens after every captured poster.
     let bytes = next.__schemaVersion ? String(next.__schemaVersion).length : 0;
     let kept = 0;
     let removed = 0;
     for (const group of groups.values()) {
-      const groupBytes = new Blob([JSON.stringify(encodeThumbnailCache(Object.fromEntries(group)))]).size;
+      const groupBytes = group.reduce((sum, [, value]) => sum + thumbnailRecordBytes(value, this.thumbnailBytesCache), 0);
       if (kept + group.length > THUMBNAIL_CACHE_ENTRY_LIMIT || bytes + groupBytes > THUMBNAIL_CACHE_BYTES_LIMIT) {
         removed += group.length;
         continue;
@@ -4051,6 +4295,8 @@ const App = {
     this.settings.remoteFavicons = $('#remoteFavicons').checked;
     this.settings.thumbnails = this.settings.thumbnails || {};
     this.settings.thumbnails.autoGenerate = $('#autoGeneratePosters')?.checked !== false;
+    // Turning the switch back on is an explicit "go again" after a stop.
+    if (this.settings.thumbnails.autoGenerate) this.settings.thumbnails.autoPaused = false;
     this.settings.thumbnails.useReal = $('#useRealThumbs')?.checked !== false;
     this.settings.thumbnails.askPermission = $('#askThumbPermission')?.checked !== false;
     this.settings.thumbnails.backgroundLimit = clampNumber($('#posterLimit')?.value, 1, 5000, 300);
@@ -4846,6 +5092,20 @@ const App = {
 
 // Keep the existing in-memory aliases and legacy cache readable, but persist
 // each image payload once. Metadata remains small and independently addressable.
+function thumbnailRecordBytes(record, cache) {
+  if (!record || typeof record !== 'object') return 0;
+  const known = cache && cache.get(record);
+  if (known !== undefined) return known;
+  const payload = typeof record.dataUrl === 'string'
+    ? record.dataUrl
+    : (typeof record.imageUrl === 'string' ? record.imageUrl : '');
+  const meta = (record.url?.length || 0) + (record.domain?.length || 0)
+    + (record.source?.length || 0) + (record.failedReason?.length || 0);
+  const bytes = payload.length + meta + 160;
+  if (cache) cache.set(record, bytes);
+  return bytes;
+}
+
 function encodeThumbnailCache(cache) {
   const images = [];
   const imageIds = new Map();
@@ -4942,6 +5202,31 @@ function clampConcurrency(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 4;
   return Math.max(1, Math.min(MAX_SCREENSHOT_CONCURRENCY, Math.round(n)));
+}
+
+function safeOrigin(url) {
+  try {
+    return new URL(url).origin;
+  } catch (_) {
+    return String(url || '');
+  }
+}
+
+// Network hiccups are worth one retry; a blank page or a strip crop is not.
+function isTransientCaptureError(error) {
+  const text = String(error?.message || error || '');
+  return /timeout|超时|net::|ERR_|Navigation|Target closed|detached|Cannot access|ECONN|socket/i.test(text);
+}
+
+function formatEta(ms) {
+  const seconds = Math.max(0, Math.round(Number(ms) / 1000));
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return `剩约 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `剩约 ${minutes} 分 ${rest} 秒` : `剩约 ${minutes} 分`;
+  const hours = Math.floor(minutes / 60);
+  return `剩约 ${hours} 小时 ${minutes % 60} 分`;
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -5583,11 +5868,19 @@ function domainInitials(text) {
   return clean.slice(0, /[\u4e00-\u9fa5]/.test(clean) ? 2 : 2).toUpperCase();
 }
 
+// Rebuilt for every card on every render; domains repeat heavily, so memoise.
+const localIconCache = new Map();
 function localBookmarkIconDataUri(text) {
+  const key = String(text || 'bookmark');
+  const cached = localIconCache.get(key);
+  if (cached) return cached;
   const initials = domainInitials(text);
   const theme = localCoverTheme(text, initials);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="${theme.accent}"/><rect x="8" y="8" width="48" height="48" rx="14" fill="${theme.bg0}" opacity=".24"/><circle cx="52" cy="12" r="8" fill="#ffffff" opacity=".28"/><text x="32" y="38" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="22" font-weight="900" fill="#fff">${initials}</text></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  if (localIconCache.size > 400) localIconCache.clear();
+  localIconCache.set(key, uri);
+  return uri;
 }
 
 window.App = App;
