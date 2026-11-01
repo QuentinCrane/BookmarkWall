@@ -218,32 +218,36 @@ class BookmarkAdapter {
   }
   async move(id, destination) {
     if (this.isChrome) return this._call('move', String(id), destination);
-    const node = this._findAndDetach(id, this.demoTree);
     const parent = this._findNode(destination.parentId, this.demoTree);
-    if (node && parent) {
-      parent.children ||= [];
-      parent.children.splice(destination.index ?? parent.children.length, 0, node);
-      node.parentId = parent.id;
-    }
+    if (!parent || parent.url) throw new Error('目标文件夹不存在');
+    const node = this._findAndDetach(id, this.demoTree);
+    if (!node) throw new Error('书签不存在');
+    parent.children ||= [];
+    parent.children.splice(destination.index ?? parent.children.length, 0, node);
+    node.parentId = parent.id;
     return node;
   }
   async update(id, changes) {
     if (this.isChrome) return this._call('update', String(id), changes);
     const node = this._findNode(id, this.demoTree);
-    if (node) Object.assign(node, changes);
+    if (!node) throw new Error('书签不存在');
+    Object.assign(node, changes);
     return node;
   }
   async remove(id) {
     if (this.isChrome) return this._call('remove', String(id));
+    const node = this._findNode(id, this.demoTree);
+    if (!node || node.children?.length) throw new Error('书签不存在或文件夹非空');
     return this._findAndDetach(id, this.demoTree);
   }
   async create(data) {
     if (this.isChrome) return this._call('create', data);
-    const parent = this._findNode(data.parentId, this.demoTree) || this.demoTree[0];
+    const parent = this._findNode(data.parentId, this.demoTree);
+    if (!parent || parent.url) throw new Error('目标文件夹不存在');
     const node = { id: String(this.demoNextId++), title: data.title || '新建书签' };
     if (data.url) node.url = data.url;
     parent.children ||= [];
-    parent.children.push(node);
+    parent.children.splice(data.index ?? parent.children.length, 0, node);
     return node;
   }
   onChanged(callback) {
@@ -342,6 +346,15 @@ const App = {
   selectionAnchorId: '',
   modalReturnFocus: new Map(),
   cardMotionTimers: new Map(),
+  _motionCoordinator: null,
+
+  // Created on first use so the file also loads in test harnesses without a DOM.
+  get motion() {
+    if (!this._motionCoordinator && typeof window !== 'undefined' && window?.BookmarkWallMotion?.MotionCoordinator) {
+      this._motionCoordinator = new window.BookmarkWallMotion.MotionCoordinator(document);
+    }
+    return this._motionCoordinator || null;
+  },
 
   async init() {
     this.settings = deepMerge(structuredClone(DefaultSettings), await StorageAdapter.get(STORAGE_KEY, {}));
@@ -350,7 +363,8 @@ const App = {
     this.sortBy = this.settings.sortBy || 'recent';
     this.aiRecommendations = await StorageAdapter.get(AI_KEY, {});
     this.thumbnailCache = await StorageAdapter.get(THUMBNAIL_KEY, {});
-    this.undoStack = await this.loadPersistedUndoStack();
+    // Demo bookmarks are recreated on reload, so their old undo entries are invalid.
+    this.undoStack = this.adapter.isChrome ? await this.loadPersistedUndoStack() : [];
     await this.migrateThumbnailCache();
     this.bindEvents();
     this.initAppHistory();
@@ -426,7 +440,8 @@ const App = {
     const duplicateGroups = BookmarkUtils.detectDuplicates(this.bookmarks);
     this.duplicateBookmarkIds = new Set(duplicateGroups.flat().map((b) => String(b.id)));
     this.duplicateGroupCount = duplicateGroups.length;
-    this.unfiledBookmarkIds = new Set(this.bookmarks.filter((b) => ['1', '2'].includes(String(b.parentId))).map((b) => String(b.id)));
+    const rootFolderIds = new Set((this.tree[0]?.children || []).filter((node) => !node.url).map((node) => String(node.id)));
+    this.unfiledBookmarkIds = new Set(this.bookmarks.filter((b) => rootFolderIds.has(String(b.parentId))).map((b) => String(b.id)));
     this.folderBookmarkIds = new Map();
     const walk = (node) => {
       if (!node) return [];
@@ -510,10 +525,35 @@ const App = {
       if (!this.bookmarksLoaded && this.shouldGateInitialBookmarkRead()) { this.maybeShowOnboarding(true); return; }
       this.openMoveModal([]);
     });
-    $('#sortSelect').addEventListener('change', (e) => { this.sortBy = e.target.value; this.settings.sortBy = e.target.value; this.saveSettings(); this.renderMain(); });
-    $('#filterSelect').addEventListener('change', (e) => { this.filter = e.target.value; this.renderMain(); });
-    $('#sizeSelect').addEventListener('change', (e) => { this.settings.cardSize = e.target.value; this.saveSettings(); this.renderMain(); });
-    $('#posterAspectSelect')?.addEventListener('change', (e) => { this.settings.thumbnails = this.settings.thumbnails || {}; this.settings.thumbnails.posterAspect = e.target.value; this.saveSettings(); this.renderMain(); });
+    $('#sortSelect').addEventListener('change', (e) => {
+      const value = e.target.value;
+      this.runLayoutMotion('sort', () => {
+        this.sortBy = value;
+        this.settings.sortBy = value;
+        this.saveSettings();
+      });
+    });
+    $('#filterSelect').addEventListener('change', (e) => {
+      const value = e.target.value;
+      this.runLayoutMotion('filter', () => {
+        this.filter = value;
+      });
+    });
+    $('#sizeSelect').addEventListener('change', (e) => {
+      const value = e.target.value;
+      this.runLayoutMotion('size', () => {
+        this.settings.cardSize = value;
+        this.saveSettings();
+      });
+    });
+    $('#posterAspectSelect')?.addEventListener('change', (e) => {
+      const value = e.target.value;
+      this.runLayoutMotion('aspect', () => {
+        this.settings.thumbnails = this.settings.thumbnails || {};
+        this.settings.thumbnails.posterAspect = value;
+        this.saveSettings();
+      });
+    });
     $('#languageSelect')?.addEventListener('change', (e) => { this.settings.language = e.target.value; this.saveSettings(); this.applyLanguage(); this.render(); });
     $('#settingsLanguageSelect')?.addEventListener('change', (e) => {
       this.settings.language = e.target.value;
@@ -524,21 +564,25 @@ const App = {
       this.render();
     });
     $('#settingsCardSizeSelect')?.addEventListener('change', (e) => {
-      this.settings.cardSize = e.target.value;
-      const toolbar = $('#sizeSelect');
-      if (toolbar && toolbar.value !== e.target.value) toolbar.value = e.target.value;
-      this.saveSettings();
-      this.renderMain();
-      this.syncToolbarSelects();
+      const value = e.target.value;
+      this.runLayoutMotion('size', () => {
+        this.settings.cardSize = value;
+        const toolbar = $('#sizeSelect');
+        if (toolbar && toolbar.value !== value) toolbar.value = value;
+        this.saveSettings();
+        this.syncToolbarSelects();
+      });
     });
     $('#settingsPosterAspectSelect')?.addEventListener('change', (e) => {
-      this.settings.thumbnails = this.settings.thumbnails || {};
-      this.settings.thumbnails.posterAspect = e.target.value;
-      const toolbar = $('#posterAspectSelect');
-      if (toolbar && toolbar.value !== e.target.value) toolbar.value = e.target.value;
-      this.saveSettings();
-      this.renderMain();
-      this.syncToolbarSelects();
+      const value = e.target.value;
+      this.runLayoutMotion('aspect', () => {
+        this.settings.thumbnails = this.settings.thumbnails || {};
+        this.settings.thumbnails.posterAspect = value;
+        const toolbar = $('#posterAspectSelect');
+        if (toolbar && toolbar.value !== value) toolbar.value = value;
+        this.saveSettings();
+        this.syncToolbarSelects();
+      });
     });
     $('#scopeAll').addEventListener('click', () => this.switchView('all'));
     $('#scopeCurrent').addEventListener('click', () => {
@@ -614,6 +658,7 @@ const App = {
     $('#clearThumbsBtn')?.addEventListener('click', () => this.clearThumbnailCache());
     $('#cancelSelectionBtn').addEventListener('click', () => this.clearSelection());
     $('#undoBtn').addEventListener('click', () => this.undo());
+    $('#undoLastBtn')?.addEventListener('click', () => this.undo());
 
     $('#saveSettingsBtn').addEventListener('click', () => this.collectAndSaveSettings());
     $('#saveAndRunAiBtn')?.addEventListener('click', async () => { await this.collectAndSaveSettings({ silent: true }); this.closeSettings(); this.openAiConfirm('visible'); });
@@ -703,6 +748,26 @@ const App = {
     else this.mainRenderTimer = setTimeout(run, 0);
   },
 
+  // Runs a state change plus its grid re-render inside one view transition.
+  // Falls back to a plain synchronous update when the browser cannot animate.
+  runLayoutMotion(cause, mutate) {
+    const motion = this.motion;
+    const grid = $('#grid');
+    if (!motion || !grid || !motion.canAnimate()) {
+      mutate();
+      this.renderMain();
+      return null;
+    }
+    return motion.run({
+      grid,
+      cause,
+      update: () => {
+        mutate();
+        this.renderMain();
+      }
+    });
+  },
+
   updateSearchQuery(value, source = '') {
     const raw = String(value ?? '');
     this.query = raw.trim();
@@ -757,7 +822,8 @@ const App = {
         this.toggleSelect(id, event.shiftKey);
         return;
       }
-      this.openEdit(id);
+      // Only a direct click on the card body hands the cover over to the dialog.
+      this.openEdit(id, { fromCard: card });
     });
     grid.addEventListener('keydown', (event) => {
       const card = event.target.closest('.poster-card');
@@ -906,6 +972,11 @@ const App = {
       }
       const target = event.target;
       const editing = target?.matches?.('input, textarea, select, [contenteditable="true"]');
+      if (!editing && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && this.undoStack.length) {
+        event.preventDefault();
+        this.undo();
+        return;
+      }
       const searchShortcut = (event.key === '/' && !editing && !event.ctrlKey && !event.metaKey && !event.altKey)
         || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k');
       if (searchShortcut) {
@@ -1247,6 +1318,7 @@ const App = {
     this.renderSidebar();
     this.renderMain();
     this.renderAiVisibility();
+    this.updateUndoControl();
     installStaticIcons();
   },
 
@@ -1317,6 +1389,14 @@ const App = {
     this.selectionAnchorId = '';
     this.pendingViewTransition = true;
     if (options.syncHistory !== false) this.syncAppHistory({ view: nextId, modal: this.currentManagedModal() }, { replace: Boolean(options.replaceHistory) });
+    const motion = this.motion;
+    const grid = $('#grid');
+    if (motion && grid && motion.canAnimate()) {
+      // Shared posters move to their new place; the sidebar crossfades with the
+      // rest of the root snapshot instead of rebuilding the wall twice.
+      motion.run({ grid, cause: 'folder', update: () => this.render() });
+      return;
+    }
     this.render();
   },
 
@@ -1343,6 +1423,13 @@ const App = {
   },
 
   renderMain() {
+    const motion = this.motion;
+    // Poster jobs and background refreshes must not tear a snapshot apart:
+    // rebuild once the running transition has settled instead.
+    if (motion && motion.isRunning() && !motion.isUpdating()) {
+      motion.afterSettled(() => this.renderMain());
+      return;
+    }
     clearTimeout(this.mainRenderTimer);
     if (this.mainRenderFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.mainRenderFrame);
     this.mainRenderTimer = 0;
@@ -1357,7 +1444,9 @@ const App = {
     $('#currentTitle').textContent = this.translateSmartTitle(current.title);
     $('#currentSub').textContent = this.t('bookmarkCount', { count: list.length });
     const grid = $('#grid');
-    const animateViewChange = this.pendingViewTransition;
+    // The old stagger entrance would fight the view transition for the same
+    // transform, so it only runs when no snapshot is being taken.
+    const animateViewChange = this.pendingViewTransition && !(motion && motion.isRunning());
     grid.className = `poster-grid ${this.settings.cardSize} ${this.posterAspectClass()}${animateViewChange ? ' view-switching' : ''}`;
     const guide = this.renderThumbnailGuide(list);
     this.renderedBookmarkIds = list.map((bookmark) => String(bookmark.id));
@@ -1369,7 +1458,13 @@ const App = {
       : '';
     grid.innerHTML = guide + (initialCards || this.renderEmptyState()) + progress;
     this.indexRenderedCards(grid);
-    if (initialCount < list.length) this.scheduleProgressiveCardRender(list, initialCount, this.mainRenderToken);
+    if (initialCount < list.length) {
+      const startProgressive = () => this.scheduleProgressiveCardRender(list, initialCount, this.mainRenderToken);
+      // Appending the next batch mid-flight would move cards that are already
+      // being animated, so the remaining cards wait for the snapshot to settle.
+      if (motion && motion.isRunning()) motion.afterSettled(startProgressive);
+      else startProgressive();
+    }
     this.bindThumbnailGuideEvents();
     this.bindEmptyStateEvents();
     $('#scopeAll').classList.toggle('active', this.currentFolderId === 'all');
@@ -1995,16 +2090,27 @@ const App = {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(concurrent, bookmarks.length) }, worker));
-    this.posterQueueRunning = false;
-    this.posterAbort = false;
-    this.flushPosterGridRefresh();
-    try { await this.flushThumbnailCacheSave(); }
-    catch (err) { console.warn('thumbnail cache save failed', err); }
-    await this.loadBookmarks();
-    this.render();
-    this.hidePosterProgressHud(options.silent ? 900 : 1600);
-    if (!options.silent) this.showToast(`已生成 ${this.posterStats.success} 个网页海报`);
+    let queueError = null;
+    try {
+      const workers = Array.from({ length: Math.min(concurrent, bookmarks.length) }, () => worker().catch((error) => {
+        this.posterAbort = true;
+        throw error;
+      }));
+      const outcomes = await Promise.allSettled(workers);
+      queueError = outcomes.find((outcome) => outcome.status === 'rejected')?.reason || null;
+      if (queueError) console.warn('poster generation stopped', queueError);
+    } finally {
+      this.posterQueueRunning = false;
+      this.posterAbort = false;
+      this.flushPosterGridRefresh();
+      try { await this.flushThumbnailCacheSave(); }
+      catch (err) { console.warn('thumbnail cache save failed', err); }
+      await this.loadBookmarks();
+      this.render();
+      this.hidePosterProgressHud(options.silent ? 900 : 1600);
+    }
+    if (queueError) this.showToast('网页海报生成中断，请检查存储空间后重试');
+    else if (!options.silent) this.showToast(`已生成 ${this.posterStats.success} 个网页海报`);
   },
 
   async generateScreenshotPosters(bookmarks, options = {}) {
@@ -3411,11 +3517,15 @@ const App = {
     $('#aiStatusPill').classList.toggle('off', !this.settings.ai.enabled);
   },
 
-  async moveBookmarks(ids, parentId) {
+  async moveBookmarks(ids, parentId, options = {}) {
     const valid = [...new Set((ids || []).filter(Boolean).map(String))]
-      .filter((id) => this.bookmarkById.has(id));
-    if (!valid.length || !parentId) return;
-    if (!(await this.ensureSafetyBackupBeforeOrganize('移动书签'))) return;
+      .filter((id) => this.bookmarkById.has(id) && String(this.bookmarkById.get(id).parentId) !== String(parentId));
+    const createdFolders = options.createdFolders || [];
+    if ((!valid.length && !createdFolders.length) || !parentId) {
+      this.showToast('所选书签已在目标文件夹中，或已不存在');
+      return false;
+    }
+    if (!options.skipBackup && !(await this.ensureSafetyBackupBeforeOrganize('移动书签'))) return false;
     const before = valid.map((id) => this.bookmarkById.get(String(id))).filter(Boolean)
       .map((b) => ({ id: b.id, parentId: b.parentId, index: b.index }));
     const moved = [];
@@ -3429,40 +3539,63 @@ const App = {
         console.warn('unable to move bookmark', item.id, error);
       }
     }
-    if (moved.length) this.pushUndoAction({ type: 'move', items: moved });
+    if (moved.length || createdFolders.length) this.pushUndoAction({ type: 'move', items: moved, createdFolders });
     await this.loadBookmarks();
     this.selectedIds.clear();
     this.render();
     if (moved.length) this.showUndo(`已移动 ${moved.length} 个书签${failed ? `，${failed} 个失败` : ''}`);
+    else if (createdFolders.length) this.showUndo(`文件夹已创建${failed ? `，${failed} 个书签移动失败` : ''}`);
     else this.showToast('书签移动失败，请确认目标文件夹仍然存在');
+    return Boolean(moved.length || createdFolders.length);
   },
 
   openMoveModal(ids) {
-    this.moveTargetIds = ids;
+    this.moveTargetIds = ids || [];
+    this.creatingFolderOnly = !this.moveTargetIds.length;
+    this.newFolderParentId = this.folderMap.has(String(this.currentFolderId)) ? String(this.currentFolderId) : String(this.folders[0]?.id || '');
     this.openModal('#moveModal');
     $('#folderSearch').value = '';
+    $('#newFolderName').value = '';
+    $('#moveModalTitle').textContent = this.creatingFolderOnly ? '新建文件夹' : '移动到文件夹';
+    $('#moveCreateBtn').textContent = this.creatingFolderOnly ? '新建文件夹' : '新建并移动';
     this.renderMoveList();
   },
 
   renderMoveList() {
     const q = ($('#folderSearch').value || '').toLowerCase();
     const folders = this.folders.filter((f) => !q || `${f.title} ${f.path}`.toLowerCase().includes(q));
-    $('#folderList').innerHTML = folders.map((f) => `<button class="folder-choice" data-id="${escapeHtml(f.id)}"><span>${iconSvg('folder')}</span><strong>${escapeHtml(f.title)}</strong><small>${escapeHtml(f.path)}</small></button>`).join('');
+    const parent = this.folderMap.get(String(this.newFolderParentId));
+    $('#newFolderParent').textContent = `新文件夹位置：${parent?.path || '请选择文件夹'}${this.creatingFolderOnly ? '（点击列表可更改）' : ''}`;
+    $('#folderList').innerHTML = folders.map((f) => `<button class="folder-choice" data-id="${escapeHtml(f.id)}"${this.creatingFolderOnly ? ` aria-pressed="${String(f.id) === this.newFolderParentId}"` : ''}><span>${iconSvg('folder')}</span><strong>${escapeHtml(f.title)}</strong><small>${escapeHtml(f.path)}</small></button>`).join('');
     $$('#folderList .folder-choice').forEach((btn) => btn.addEventListener('click', async () => {
-      await this.moveBookmarks(this.moveTargetIds || [...this.selectedIds], btn.dataset.id);
-      this.closeModal('#moveModal');
+      if (this.creatingFolderOnly) {
+        this.newFolderParentId = String(btn.dataset.id);
+        this.renderMoveList();
+        return;
+      }
+      if (await this.moveBookmarks(this.moveTargetIds, btn.dataset.id)) this.closeModal('#moveModal');
     }));
   },
 
   async createFolderAndMove() {
-    if (!(await this.ensureSafetyBackupBeforeOrganize('新建文件夹并移动书签'))) return;
+    if (this.folderCreationRunning) return;
     const title = ($('#newFolderName').value || '').trim();
     if (!title) { this.showToast('请先输入新文件夹名称'); return; }
-    const parentId = this.currentFolderId && this.currentFolderId !== 'all' && !['duplicates','recent','unfiled','ai-pending'].includes(this.currentFolderId) ? this.currentFolderId : (this.folders[0]?.id || '1');
-    const folder = await this.adapter.create({ parentId: String(parentId), title });
-    await this.moveBookmarks(this.moveTargetIds || [...this.selectedIds], folder.id);
-    $('#newFolderName').value = '';
-    this.closeModal('#moveModal');
+    const parentId = this.newFolderParentId;
+    if (!parentId || !this.folderMap.has(String(parentId))) { this.showToast('请先选择有效的上级文件夹'); return; }
+    this.folderCreationRunning = true;
+    try {
+      if (!(await this.ensureSafetyBackupBeforeOrganize('新建文件夹'))) return;
+      const folder = await this.adapter.create({ parentId: String(parentId), title });
+      await this.moveBookmarks(this.moveTargetIds, folder.id, { skipBackup: true, createdFolders: [{ id: String(folder.id), parentId: String(parentId), title }] });
+      $('#newFolderName').value = '';
+      this.closeModal('#moveModal');
+    } catch (error) {
+      console.warn('unable to create folder', error);
+      this.showToast(`新建文件夹失败：${error?.message || error}`);
+    } finally {
+      this.folderCreationRunning = false;
+    }
   },
 
   async deleteSelected() {
@@ -3494,6 +3627,7 @@ const App = {
     const action = this.undoStack.at(-1);
     if (!action || this.undoRunning) return;
     this.undoRunning = true;
+    this.updateUndoControl();
     try {
       // Save the latest checkpoint before retrying any native bookmark changes.
       await this.persistUndoStack();
@@ -3544,7 +3678,7 @@ const App = {
       if (!remaining) {
         // Retain an empty checkpoint in memory if saving stack removal fails.
         // Retrying it must not replay already restored bookmarks.
-        await StorageAdapter.set(UNDO_KEY, this.undoStack.filter((entry) => entry !== action));
+        await this.persistUndoStack(this.undoStack.filter((entry) => entry !== action));
         this.undoStack.splice(this.undoStack.indexOf(action), 1);
       } else await this.persistUndoStack();
       await this.loadBookmarks();
@@ -3559,6 +3693,7 @@ const App = {
       this.showUndo('撤销未完成，请重试；恢复进度可能尚未保存，请暂勿关闭页面');
     } finally {
       this.undoRunning = false;
+      this.updateUndoControl();
     }
   },
 
@@ -3573,11 +3708,26 @@ const App = {
   pushUndoAction(action) {
     const stored = { ...action, createdAt: Date.now() };
     this.undoStack = [...(this.undoStack || []), stored].slice(-UNDO_STACK_LIMIT);
-    this.persistUndoStack().catch((err) => console.warn('unable to persist undo stack', err));
+    this.updateUndoControl();
+    this.persistUndoStack().catch((err) => {
+      console.warn('unable to persist undo stack', err);
+      this.showToast('操作已完成，但撤销记录未能保存；请暂勿关闭页面');
+    });
   },
 
-  async persistUndoStack() {
-    await StorageAdapter.set(UNDO_KEY, (this.undoStack || []).slice(-UNDO_STACK_LIMIT));
+  async persistUndoStack(stack = this.undoStack) {
+    const snapshot = structuredClone((stack || []).slice(-UNDO_STACK_LIMIT));
+    const write = (this.undoPersistQueue || Promise.resolve()).catch(() => {}).then(() => StorageAdapter.set(UNDO_KEY, snapshot));
+    this.undoPersistQueue = write;
+    await write;
+  },
+
+  updateUndoControl() {
+    const button = $('#undoLastBtn');
+    if (button) {
+      button.hidden = !this.bookmarksLoaded || !this.undoStack?.length;
+      button.disabled = Boolean(this.undoRunning);
+    }
   },
 
   showUndo(message) {
@@ -3587,7 +3737,7 @@ const App = {
     this.undoTimer = setTimeout(() => $('#undoToast').classList.remove('show'), 8000);
   },
 
-  openEdit(id) {
+  openEdit(id, options = {}) {
     const b = this.bookmarkById.get(String(id));
     if (!b) return;
     this.editingId = id;
@@ -3597,8 +3747,51 @@ const App = {
     $('#editOpenBtn').href = b.url || '#';
     const rec = this.aiRecommendations[id];
     $('#editAiBox').innerHTML = rec && this.settings.ai.enabled ? `<div class="ai-detail"><strong>AI 建议</strong><p>移动到：${escapeHtml(rec.suggestedFolder || '—')}</p><p>置信度：${rec.confidence}%</p><p>${escapeHtml(rec.reason || '')}</p><button class="primary small" id="applyOneAiBtn">应用该建议</button></div>` : '<p class="muted">暂无 AI 建议。</p>';
-    this.openModal('#editModal');
+    this.renderEditPreview(b);
+    const opened = options.fromCard ? this.openEditWithMorph(options.fromCard) : false;
+    if (!opened) this.openModal('#editModal');
     $('#applyOneAiBtn')?.addEventListener('click', () => this.applyRecommendation(id));
+  },
+
+  renderEditPreview(bookmark) {
+    const preview = $('#editPreview');
+    const img = $('#editPreviewImg');
+    const tag = $('#editPreviewTag');
+    if (!preview || !img) return;
+    const thumb = this.getThumbnailForBookmark(bookmark);
+    const src = thumb && thumb.status !== 'failed' ? this.thumbnailImageSrc(thumb) : '';
+    preview.hidden = !src;
+    if (!src) {
+      img.removeAttribute('src');
+      if (tag) tag.textContent = '';
+      return;
+    }
+    img.src = src;
+    img.alt = bookmark.title || '';
+    if (tag) tag.textContent = this.thumbnailSourceLabel(thumb) || '';
+  },
+
+  // Card cover flies into the dialog preview; the dialog itself fades with the
+  // root snapshot. Returns false when the browser or the card cannot support it.
+  openEditWithMorph(card) {
+    const shot = card?.querySelector?.('.poster-shot');
+    const motion = this.motion;
+    if (!shot || !motion) return false;
+    const modal = $('#editModal');
+    // Re-opening an already visible dialog would put the same name on the card
+    // cover and the preview at once, so that case keeps the plain update.
+    if (!modal || modal.classList.contains('show')) return false;
+    return motion.runMorph({
+      modal,
+      source: shot,
+      direction: 'open',
+      cause: 'edit-open',
+      update: () => {
+        modal.classList.add('motion-instant');
+        this.openModal('#editModal', { immediate: true });
+        motion.afterSettled(() => modal.classList.remove('motion-instant'));
+      }
+    });
   },
 
   async saveEdit() {
@@ -3899,9 +4092,18 @@ const App = {
   async saveSettings() { await StorageAdapter.set(STORAGE_KEY, this.settings); },
 
   async testAiConnection() {
-    await this.collectAndSaveSettings();
     $('#testResult').textContent = '测试中...';
     try {
+      const provider = $('#providerSelect').value;
+      const baseUrl = $('#baseUrl').value.trim().replace(/\/+$/, '');
+      if (provider !== 'local') {
+        if (!baseUrl) throw new Error('请先填写 Base URL');
+        this.validateAiBaseUrl(baseUrl);
+        if (provider !== 'custom' && !$('#apiKey').value.trim()) throw new Error('请先填写 API Key');
+        // Request before saving settings or awaiting any other asynchronous work.
+        if (!(await this.requestAiPermissionsFromUser(provider, baseUrl))) throw new Error('未授予 AI 服务商域名访问权限');
+      }
+      await this.collectAndSaveSettings();
       if (this.settings.ai.provider === 'local') {
         $('#testResult').textContent = '本地模拟模式可用，无需网络连接';
         $('#testResult').className = 'test-result ok';
@@ -3932,11 +4134,18 @@ const App = {
     }
   },
 
+  requestAiPermissionsFromUser(provider, baseUrl, includePageContext = false) {
+    if (provider === 'local' || !globalThis.chrome?.permissions?.request) return Promise.resolve(true);
+    const url = this.validateAiBaseUrl(baseUrl);
+    const origins = includePageContext ? ['http://*/*', 'https://*/*'] : [`${url.origin}/*`];
+    return this.chromePermissionCall('request', { origins });
+  },
+
   async ensureOriginPermission(baseUrl) {
     if (!globalThis.chrome?.permissions?.request || !baseUrl) return true;
     this.validateAiBaseUrl(baseUrl);
     const origin = `${new URL(baseUrl).origin}/*`;
-    return this.ensureOptionalPermissionQuery({ origins: [origin] });
+    return this.chromePermissionCall('contains', { origins: [origin] });
   },
 
   validateAiBaseUrl(baseUrl) {
@@ -3944,7 +4153,7 @@ const App = {
     try { url = new URL(baseUrl); }
     catch (_) { throw new Error('AI Base URL 格式无效'); }
     const host = url.hostname.toLowerCase();
-    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
     const allowedProtocol = url.protocol === 'https:' || isLocal && url.protocol === 'http:';
     if (!allowedProtocol) {
       throw new Error('AI Base URL 必须使用 HTTPS，只有 localhost 调试地址可以使用 HTTP');
@@ -3965,7 +4174,9 @@ const App = {
       return;
     }
     const targets = mode === 'selected' ? [...this.selectedIds].map((id) => this.bookmarkById.get(String(id))).filter(Boolean) : this.getVisibleBookmarks();
-    if (!targets.length) { this.showToast(this.t('empty')); return; }
+    const hasSaved = Object.values(this.aiRecommendations).some((rec) => rec.status === 'pending' && this.bookmarkById.has(String(rec.bookmarkId)));
+    if (!targets.length && !hasSaved) { this.showToast(this.t('empty')); return; }
+    if (this.aiRunning) { this.showToast('AI 预整理正在后台进行，请等待完成'); return; }
     this.aiTargets = [...new Map(targets.map((bookmark) => [String(bookmark.id), bookmark])).values()];
     this.openModal('#aiModal');
     this.renderAiConfirm();
@@ -3974,6 +4185,8 @@ const App = {
   renderAiConfirm() {
     const batchSize = Number(this.settings.ai.batchSize || 30);
     const batchCount = Math.ceil(this.aiTargets.length / batchSize);
+    const savedCount = Object.values(this.aiRecommendations).filter((rec) => rec.status === 'pending' && this.bookmarkById.has(String(rec.bookmarkId))).length;
+    $('#aiModal .modal-head h2').textContent = 'AI 预整理';
     $('#aiModalBody').innerHTML = `<section class="ai-confirm">
       <h3>AI 预整理</h3>
       <p>将处理 <strong>${this.aiTargets.length}</strong> 个书签，共 ${batchCount} 批，模型：<strong>${escapeHtml(this.settings.ai.model || 'local-demo')}</strong></p>
@@ -3981,45 +4194,74 @@ const App = {
         <ul><li>书签标题</li><li>域名</li><li>URL 路径</li><li>当前所在文件夹</li><li>已有文件夹列表</li>${this.settings.ai.sendMeta ? '<li>网页 meta description</li>' : ''}${this.settings.ai.sendBody ? '<li class="warn">网页正文摘要（你已开启）</li>' : ''}</ul>
       </div>
       <div class="send-box muted-box"><h4>不会发送</h4><p>浏览历史、访问次数、页面截图、Cookie、账号信息和完整书签库。</p></div>
-      <div class="modal-actions"><button class="ghost" id="cancelRunAi">取消</button><button class="primary" id="confirmRunAi">开始预整理</button></div>
+      <div class="modal-actions"><button class="ghost" id="cancelRunAi">取消</button>${savedCount ? `<button class="ghost" id="viewSavedAi">查看已保存建议（${savedCount}）</button>` : ''}${this.aiTargets.length ? '<button class="primary" id="confirmRunAi">开始预整理</button>' : ''}</div>
     </section>`;
     $('#cancelRunAi')?.addEventListener('click', () => this.closeModal('#aiModal'));
-    $('#confirmRunAi').addEventListener('click', () => this.runAiPreprocess());
+    $('#viewSavedAi')?.addEventListener('click', () => this.openSavedAiResults());
+    $('#confirmRunAi')?.addEventListener('click', () => this.runAiPreprocess());
+  },
+
+  openSavedAiResults() {
+    const results = Object.values(this.aiRecommendations).filter((rec) => rec.status === 'pending' && this.bookmarkById.has(String(rec.bookmarkId)));
+    this.aiCurrentResultIds = new Set(results.map((rec) => String(rec.bookmarkId)));
+    this.renderAiResults(results);
   },
 
   async runAiPreprocess() {
     const targets = this.aiTargets || [];
-    if (!targets.length) return;
-    $('#aiModalBody').innerHTML = `<section class="ai-progress"><h3>AI 预整理中</h3><div class="progress-ring"><span id="progressPct">0%</span></div><p id="progressText">准备处理...</p><button class="ghost" id="backgroundAiBtn">后台处理</button></section>`;
-    $('#backgroundAiBtn')?.addEventListener('click', () => this.closeModal('#aiModal'));
-    const results = [];
-    const batches = BookmarkUtils.chunk(targets, Number(this.settings.ai.batchSize || 30));
-    let done = 0;
+    if (!targets.length || this.aiRunning) return;
+    this.aiRunning = true;
     try {
-      for (const batch of batches) {
-        const recs = await this.classifyBatch(batch);
-        results.push(...recs);
-        done += batch.length;
-        const pct = Math.round(done / targets.length * 100);
-        if ($('#progressPct')) $('#progressPct').textContent = `${pct}%`;
-        if ($('#progressText')) $('#progressText').textContent = `已处理 ${done} / ${targets.length}（${results.length} 条有效建议）`;
+      const ai = this.settings.ai;
+      // Both the AI host and optional page-context hosts are authorized by this click.
+      const granted = await this.requestAiPermissionsFromUser(ai.provider, ai.baseUrl, ai.sendMeta || ai.sendBody);
+      if (!granted) throw new Error('未授予 AI 或网页内容所需的访问权限');
+      $('#aiModalBody').innerHTML = `<section class="ai-progress"><h3>AI 预整理中</h3><div class="progress-ring"><span id="progressPct">0%</span></div><p id="progressText">准备处理...</p><button class="ghost" id="backgroundAiBtn">后台处理</button></section>`;
+      $('#backgroundAiBtn')?.addEventListener('click', () => this.closeModal('#aiModal'));
+      const results = [];
+      const batches = BookmarkUtils.chunk(targets, Number(this.settings.ai.batchSize || 30));
+      let done = 0;
+      try {
+        for (const batch of batches) {
+          const recs = await this.classifyBatch(batch);
+          const minimum = Number(this.settings.ai.minConfidence ?? 0);
+          const nextRecommendations = { ...this.aiRecommendations };
+          recs.forEach((r) => { nextRecommendations[r.bookmarkId] = { ...r, status: r.confidence >= minimum ? 'pending' : 'low-confidence' }; });
+          await StorageAdapter.set(AI_KEY, nextRecommendations);
+          this.aiRecommendations = nextRecommendations;
+          results.push(...recs);
+          done += batch.length;
+          const pct = Math.round(done / targets.length * 100);
+          if ($('#progressPct')) $('#progressPct').textContent = `${pct}%`;
+          if ($('#progressText')) $('#progressText').textContent = `已处理 ${done} / ${targets.length}（${results.length} 条有效建议）`;
+        }
+      } catch (error) {
+        console.error('AI preprocess failed', error);
+        if (done) {
+          const minimum = Number(this.settings.ai.minConfidence ?? 0);
+          const visible = results.filter((r) => r.confidence >= minimum);
+          this.aiCurrentResultIds = new Set(visible.map((r) => String(r.bookmarkId)));
+          this.renderAiResults(visible, { processed: done, hidden: results.length - visible.length, error: error?.message || String(error) });
+          this.render();
+          this.showToast(`AI 在处理 ${done} 项后中断，已保存已完成的建议`);
+          return;
+        }
+        $('#aiModalBody').innerHTML = `<section class="ai-progress ai-error-state"><h3>AI 预整理失败</h3><p>${escapeHtml(error?.message || error)}</p><div class="modal-actions"><button class="ghost" id="cancelAiRetry">关闭</button><button class="primary" id="retryAiRun">重新尝试</button></div></section>`;
+        $('#cancelAiRetry')?.addEventListener('click', () => this.closeModal('#aiModal'));
+        $('#retryAiRun')?.addEventListener('click', () => this.runAiPreprocess());
+        return;
       }
+      const minimum = Number(this.settings.ai.minConfidence ?? 0);
+      const visibleResults = results.filter((r) => r.confidence >= minimum);
+      this.aiCurrentResultIds = new Set(visibleResults.map((r) => String(r.bookmarkId)));
+      this.renderAiResults(visibleResults, { processed: targets.length, hidden: results.length - visibleResults.length });
+      this.render();
+      if (!$('#aiModal')?.classList.contains('show')) this.showToast(`AI 预整理已完成，保存了 ${visibleResults.length} 条建议`);
     } catch (error) {
-      console.error('AI preprocess failed', error);
-      $('#aiModalBody').innerHTML = `<section class="ai-progress ai-error-state"><h3>AI 预整理失败</h3><p>${escapeHtml(error?.message || error)}</p><div class="modal-actions"><button class="ghost" id="cancelAiRetry">关闭</button><button class="primary" id="retryAiRun">重新尝试</button></div></section>`;
-      $('#cancelAiRetry')?.addEventListener('click', () => this.closeModal('#aiModal'));
-      $('#retryAiRun')?.addEventListener('click', () => this.runAiPreprocess());
-      return;
+      this.showToast(`AI 预整理未开始：${error?.message || error}`);
+    } finally {
+      this.aiRunning = false;
     }
-    const minimum = Number(this.settings.ai.minConfidence ?? 0);
-    results.forEach((r) => {
-      this.aiRecommendations[r.bookmarkId] = { ...r, status: r.confidence >= minimum ? 'pending' : 'low-confidence' };
-    });
-    await StorageAdapter.set(AI_KEY, this.aiRecommendations);
-    const visibleResults = results.filter((r) => r.confidence >= minimum);
-    this.aiCurrentResultIds = new Set(visibleResults.map((r) => String(r.bookmarkId)));
-    this.renderAiResults(visibleResults, { processed: targets.length, hidden: results.length - visibleResults.length });
-    this.renderMain();
   },
 
   async classifyBatch(bookmarks) {
@@ -4134,7 +4376,7 @@ const App = {
     $('#aiModal .modal-head h2').innerHTML = `${iconSvg('sparkle')} AI 预整理结果`;
     $('#aiModalBody').innerHTML = `<section class="ai-results design-ai-results">
       <div class="result-tabs"><span class="active">分类建议 ${results.length}</span><span>标题优化 ${results.filter((r) => r.suggestedTitle).length}</span><span>可能重复 ${duplicateCount}</span></div>
-      <div class="ai-success-strip"><span class="success-check">✓</span><strong>分析完成，处理 ${summary.processed ?? results.length} 项，显示 ${results.length} 条建议${hiddenText}</strong><span>使用模型：${escapeHtml(this.settings.ai.model || 'local-demo')}</span></div>
+      <div class="ai-success-strip"><span class="success-check">✓</span><strong>${summary.error ? `处理已中断：${escapeHtml(summary.error)}。已处理` : '分析完成，处理'} ${summary.processed ?? results.length} 项，显示 ${results.length} 条建议${hiddenText}</strong><span>使用模型：${escapeHtml(this.settings.ai.model || 'local-demo')}</span></div>
       <div class="result-table-head"><span>书签信息</span><span>当前文件夹</span><span>建议文件夹</span><span>置信度</span><span>操作</span></div>
       <div class="result-list">${results.length ? results.map((r) => this.renderAiResultRow(r)).join('') : '<div class="empty-state"><p>没有达到当前最低置信度的建议</p></div>'}</div>
       <div class="modal-actions result-actions"><button class="ghost" id="ignoreAllAiBtn2">全部忽略</button><button class="ghost primary-outline" id="applyHighConfidenceBtn2">应用高置信度（${high.length}）</button><button class="primary" id="applySelectedVisualBtn">应用所选建议</button></div>
@@ -4159,7 +4401,7 @@ const App = {
     const checked = r.confidence >= Number(this.settings.ai.applyThreshold ?? 85) ? ' checked' : '';
     const folderLabel = `${r.suggestedFolder || r.newFolderTitle || '—'}${r.createFolder ? '（新建）' : ''}`;
     return `<div class="result-row design-result-row">
-      <div class="result-bookmark"><input class="ai-result-select" type="checkbox" value="${escapeAttr(r.bookmarkId)}" aria-label="选择 ${escapeAttr(b.title || '书签')}"${checked}><img src="${escapeHtml(img)}" alt=""><div><strong>${escapeHtml(shorten(b.title || '未知书签', 36))}</strong><small>${escapeHtml(b.domain || '')}</small><em>${escapeHtml(shorten(r.reason || 'AI 生成的整理建议', 36))}</em></div></div>
+      <div class="result-bookmark"><input class="ai-result-select" type="checkbox" value="${escapeAttr(r.bookmarkId)}" aria-label="选择 ${escapeAttr(b.title || '书签')}"${checked}><img src="${escapeHtml(img)}" alt=""><div><strong>${escapeHtml(shorten(b.title || '未知书签', 36))}</strong><small>${escapeHtml(b.domain || '')}</small><em>${escapeHtml(shorten(r.applyError ? `应用失败：${r.applyError}` : (r.reason || 'AI 生成的整理建议'), 80))}</em></div></div>
       <div class="current-folder"><span>${iconSvg('folder')}</span>${escapeHtml(shorten(b.folderPath || '未分类', 16))}</div>
       <div class="suggest-folder"><span>${iconSvg('folder')}</span>${escapeHtml(shorten(folderLabel, 24))}</div>
       <div class="confidence">${r.confidence}%</div>
@@ -4233,6 +4475,7 @@ const App = {
       if (!old) continue;
       const createdFolderStart = createdFolders.length;
       let moved = false;
+      let moveCompleted = false;
       try {
         const folder = await this.resolveAiRecommendationFolder(rec, old, createdFolders, folderCache);
         const nextTitle = this.settings.ai.allowRename && rec.suggestedTitle ? rec.suggestedTitle.trim() : '';
@@ -4244,7 +4487,10 @@ const App = {
           rec.applyError = '建议与当前文件夹和标题相同';
           continue;
         }
-        if (moved) await this.adapter.move(old.id, { parentId: String(folder.id) });
+        if (moved) {
+          await this.adapter.move(old.id, { parentId: String(folder.id) });
+          moveCompleted = true;
+        }
         if (renamed) await this.adapter.update(old.id, { title: nextTitle });
         if (moved || renamed) before.push({ id: old.id, parentId: old.parentId, index: old.index, title: old.title, url: old.url, moved, renamed });
         if (folder) {
@@ -4255,30 +4501,43 @@ const App = {
         delete rec.applyError;
         applied += 1;
       } catch (error) {
-        if (moved) {
+        let rollbackFailed = false;
+        if (moveCompleted) {
           try { await this.adapter.move(old.id, { parentId: String(old.parentId), index: old.index }); }
-          catch (rollbackError) { console.warn('unable to roll back partial AI move', old.id, rollbackError); }
+          catch (rollbackError) {
+            rollbackFailed = true;
+            before.push({ id: old.id, parentId: old.parentId, index: old.index, title: old.title, url: old.url, moved: true, renamed: false });
+            console.warn('unable to roll back partial AI move', old.id, rollbackError);
+          }
         }
-        const unusedFolders = createdFolders.splice(createdFolderStart);
+        const unusedFolders = rollbackFailed ? [] : createdFolders.slice(createdFolderStart);
         for (const folder of unusedFolders.reverse()) {
-          try { await this.adapter.remove(folder.id); } catch (cleanupError) { console.warn('unable to clean up unused AI folder', folder.id, cleanupError); }
-          this.folderMap.delete(String(folder.id));
-          this.folders = this.folders.filter((item) => String(item.id) !== String(folder.id));
-          for (const [key, cached] of folderCache) if (String(cached.id) === String(folder.id)) folderCache.delete(key);
+          try {
+            await this.adapter.remove(folder.id);
+            createdFolders.splice(createdFolders.indexOf(folder), 1);
+            this.folderMap.delete(String(folder.id));
+            this.folders = this.folders.filter((item) => String(item.id) !== String(folder.id));
+            for (const [key, cached] of folderCache) if (String(cached.id) === String(folder.id)) folderCache.delete(key);
+          } catch (cleanupError) {
+            console.warn('unable to clean up unused AI folder; retained for undo', folder.id, cleanupError);
+          }
         }
-        rec.status = 'error';
-        rec.applyError = error?.message || String(error);
+        rec.status = 'pending';
+        rec.applyError = `${error?.message || String(error)}${rollbackFailed ? '；移动未能自动恢复，可使用撤销重试' : ''}`;
       }
     }
 
     if (before.length || createdFolders.length) this.pushUndoAction({ type: 'ai-apply', items: before, createdFolders });
     await StorageAdapter.set(AI_KEY, this.aiRecommendations);
     await this.loadBookmarks();
-    this.closeModal('#aiModal');
-    this.closeModal('#editModal');
+    const remaining = [...this.aiCurrentResultIds].map((id) => this.aiRecommendations[id]).filter((rec) => rec?.status === 'pending');
+    if ($('#aiModal')?.classList.contains('show') && remaining.length) this.renderAiResults(remaining);
+    else if ($('#aiModal')?.classList.contains('show')) this.closeModal('#aiModal');
+    if (applied) this.closeModal('#editModal');
     this.render();
     if (applied) this.showUndo(`已应用 ${applied} 条 AI 建议`);
-    else this.showToast('AI 建议未能应用，请检查目标文件夹');
+    else if (before.length || createdFolders.length) this.showUndo('AI 建议未完全应用，可撤销尚未恢复的更改');
+    else this.showToast('AI 建议未能应用，请检查目标文件夹或查看失败原因');
   },
 
   async ignoreAllAi() {
@@ -4526,6 +4785,7 @@ const App = {
   closeModal(selector, options = {}) {
     const modal = $(selector);
     if (!modal || !modal.classList.contains('show')) return;
+    if (selector === '#editModal' && options.morph !== false && !options.immediate && this.closeEditWithMorph(modal)) return;
     clearTimeout(this.modalCloseTimers[selector]);
     if (options.immediate) {
       modal.classList.remove('show', 'closing');
@@ -4539,6 +4799,28 @@ const App = {
       modal.setAttribute('aria-hidden', 'true');
       this.restoreModalFocus(selector);
     }, 180);
+  },
+
+  closeEditWithMorph(modal) {
+    const motion = this.motion;
+    if (!motion) return false;
+    const preview = modal.querySelector('[data-motion-poster]');
+    if (!preview || preview.hidden) return false;
+    const card = this.cardElementById.get(String(this.editingId));
+    const shot = card?.querySelector?.('.poster-shot');
+    if (!shot || !shot.isConnected) return false;
+    return motion.runMorph({
+      modal,
+      source: shot,
+      direction: 'close',
+      cause: 'edit-close',
+      update: () => {
+        modal.classList.add('motion-instant');
+        // Skip the 180ms CSS close: the snapshot is already showing the dialog.
+        this.closeModal('#editModal', { morph: false, immediate: true });
+        motion.afterSettled(() => modal.classList.remove('motion-instant'));
+      }
+    });
   },
   showFatalError(err) {
     const grid = $('#grid');
@@ -4684,6 +4966,7 @@ function iconSvg(name, extraClass = '') {
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7h.01"/>',
     trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 14h10l1-14"/><path d="M9 7V4h6v3"/>',
     refresh: '<path d="M20 12a8 8 0 0 1-14.7 4.4"/><path d="M4 12A8 8 0 0 1 18.7 7.6"/><path d="M18 4v4h-4M6 20v-4h4"/>',
+    undo: '<path d="M9 14l-4-4 4-4"/><path d="M5 10h8a6 6 0 0 1 0 12h-2"/>',
     move: '<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/><path d="M4 5h6M4 19h6"/>',
     edit: '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M14 7l3 3"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',

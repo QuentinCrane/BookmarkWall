@@ -24,6 +24,7 @@ BookmarkWall 是一个 Manifest V3 浏览器扩展，没有构建步骤。仓库
 ├── src/
 │   ├── app.js                   主界面、设置、截图、AI、缓存和撤销逻辑
 │   ├── bookmark-utils.js        书签树、URL、AI payload 等纯工具函数
+│   ├── motion.js                视图转场协调器（View Transition / 共享海报）
 │   └── styles.css               扩展 UI 样式
 ├── tests/                       Node.js 自动测试
 ├── background.js                打开或聚焦扩展页面的 MV3 service worker
@@ -41,6 +42,7 @@ BookmarkWall 是一个 Manifest V3 浏览器扩展，没有构建步骤。仓库
 - `index.html` 负责稳定 DOM ID、设置面板、弹窗和应用外壳结构。
 - `src/app.js` 负责运行时行为。项目没有 bundler，因此新增 helper 应保持局部、清晰、可测试。
 - `src/bookmark-utils.js` 负责可在浏览器和 Node 测试中复用的纯工具函数。
+- `src/motion.js` 负责视图转场：能力检测、可见卡片筛选、临时 `view-transition-name` 与清理，不参与书签读写。
 - `src/styles.css` 负责视觉布局和响应式行为。测试或文档引用的 class 名称应尽量保持稳定。
 - `background.js` 应保持很小，只负责打开或聚焦 BookmarkWall 主页面。
 - `.github/workflows/verify.yml` 负责在 push / pull request 时运行 `npm run verify`。

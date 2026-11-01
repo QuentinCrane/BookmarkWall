@@ -8,6 +8,7 @@ dist/
 
 # Local browser/test state
 .playwright-mcp/
+.playwright-cli/
 playwright-report/
 test-results/
 

@@ -43,6 +43,7 @@
           <select id="languageSelect" title="语言"><option value="zh-CN">中文</option><option value="en">English</option></select>
           <button class="ai-main" id="aiBtn"><span data-icon="sparkle"></span> AI 预整理</button>
           <span class="ai-status" id="aiStatusPill"></span>
+          <button id="undoLastBtn" class="icon-btn" title="撤销上一步（Ctrl+Z）" aria-label="撤销上一步" hidden><span data-icon="undo"></span></button>
           <button id="refreshBtn" class="icon-btn" title="同步书签"><span data-icon="refresh"></span></button>
         </div>
       </header>
@@ -550,14 +551,15 @@
     </div>
   </div>
 
-  <div id="moveModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="moveModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="moveModalTitle">移动到文件夹</h2><button type="button" id="closeMoveModal" aria-label="关闭移动窗口">×</button></div><input id="folderSearch" class="full-input" data-initial-focus aria-label="搜索目标文件夹" placeholder="搜索目标文件夹" /><div id="folderList" class="folder-list"></div><div class="create-folder"><input id="newFolderName" aria-label="新建文件夹名称" placeholder="新建文件夹名称" /><button id="moveCreateBtn" class="primary">新建并移动</button></div></div></div>
-  <div id="editModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="editModalTitle">书签详情</h2><button type="button" id="closeEditModal" aria-label="关闭书签详情">×</button></div><label>标题<input id="editTitle" class="full-input" data-initial-focus /></label><label>URL<input id="editUrl" class="full-input" /></label><p class="hint">所在位置：<span id="editFolderPath"></span></p><div id="editAiBox"></div><div class="modal-actions"><a id="editOpenBtn" class="ghost link-btn" target="_blank">打开网页</a><button id="editDeleteBtn" class="danger ghost">删除</button><button id="editSaveBtn" class="primary">保存</button></div></div></div>
+  <div id="moveModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="moveModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="moveModalTitle">移动到文件夹</h2><button type="button" id="closeMoveModal" aria-label="关闭移动窗口">×</button></div><input id="folderSearch" class="full-input" data-initial-focus aria-label="搜索目标文件夹" placeholder="搜索目标文件夹" /><div id="folderList" class="folder-list"></div><p id="newFolderParent" class="hint" aria-live="polite"></p><div class="create-folder"><input id="newFolderName" aria-label="新建文件夹名称" placeholder="新建文件夹名称" /><button id="moveCreateBtn" class="primary">新建并移动</button></div></div></div>
+  <div id="editModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle" aria-hidden="true"><div class="modal-card compact"><div class="modal-head"><h2 id="editModalTitle">书签详情</h2><button type="button" id="closeEditModal" aria-label="关闭书签详情">×</button></div><div class="edit-preview" id="editPreview" data-motion-poster aria-hidden="true" hidden><img id="editPreviewImg" alt="" /><span class="edit-preview-tag" id="editPreviewTag"></span></div><label>标题<input id="editTitle" class="full-input" data-initial-focus /></label><label>URL<input id="editUrl" class="full-input" /></label><p class="hint">所在位置：<span id="editFolderPath"></span></p><div id="editAiBox"></div><div class="modal-actions"><a id="editOpenBtn" class="ghost link-btn" target="_blank">打开网页</a><button id="editDeleteBtn" class="danger ghost">删除</button><button id="editSaveBtn" class="primary">保存</button></div></div></div>
   <div id="aiModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle" aria-hidden="true"><div class="modal-card ai-card"><div class="modal-head"><h2 id="aiModalTitle">AI 预整理</h2><button type="button" id="closeAiModal" aria-label="关闭 AI 预整理">×</button></div><div id="aiModalBody"></div></div></div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="undoToast" class="undo-toast" role="status" aria-live="polite" aria-atomic="true"><span id="undoMessage"></span><button id="undoBtn">撤销</button></div>
 
   <script src="src/bookmark-utils.js?v=0.7.24"></script>
+  <script src="src/motion.js?v=0.7.24"></script>
   <script src="src/app.js?v=0.7.24"></script>
 </body>
 </html>

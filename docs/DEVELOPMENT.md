@@ -11,7 +11,22 @@ src/app.js
   ├─ AIService：OpenAI-Compatible / 本地模拟预整理
   ├─ Drag & Batch：拖拽、多选、批量移动、撤销
   └─ Settings：AI、截图、缓存和显示设置
+src/motion.js
+  └─ MotionCoordinator：View Transition 事务、可见卡片命名、共享海报与清理
 ```
+
+## 视图连续性（motion.js）
+
+排序、卡片尺寸、海报比例、筛选和文件夹切换都会重建 `#grid`。`src/motion.js` 负责把重建前后的同一张海报连起来：
+
+- 只把 `bookmark.id` 当作身份，临时写入 `view-transition-name`，动画结束（无论成功、失败还是被打断）都清除。
+- 只给视口内、可见面积足够的卡片建立快照，默认最多 28 张，避免大书签库整页截图。
+- `ViewTransition.ready` 拒绝或 `startViewTransition` 抛错时只降级动画，DOM 更新照常提交。
+- 事务进行中调用 `renderMain()` 会延后到 `finished`；渐进式渲染同样等动画结束再补卡片。
+- `prefers-reduced-motion: reduce`、页面隐藏或浏览器不支持该 API 时，直接同步更新。
+- 编辑弹窗通过 `[data-motion-poster]` 与卡片封面共享同一个名字，关闭时反向飞回。
+
+旧的 `.poster-grid.view-switching` stagger 动画在转场期间由 `html.bw-vt-running` 暂停，避免同一个 transform 被驱动两次。
 
 ## 真实截图引擎
 
