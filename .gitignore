@@ -27,3 +27,6 @@ npm-debug.log*
 Thumbs.db
 .idea/
 .vscode/
+
+# Agent workspace notes
+.workbuddy/
