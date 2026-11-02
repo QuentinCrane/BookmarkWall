@@ -2332,7 +2332,13 @@ const App = {
     } finally {
       const stopped = this.posterQueueState === 'stopped';
       const interrupted = permissionDenied || this.posterAbort;
-      await Promise.all([...workerTemps.values()].map((temp) => temp?.windowId ? this.removeWindowSafe(temp.windowId) : Promise.resolve()));
+      const leftoverTemps = [...workerTemps.values()].filter(Boolean);
+      await Promise.all(leftoverTemps.map((temp) => {
+        if (temp.kind === 'debugger') return this.closeDebuggerSession(temp);
+        if (temp.windowId != null) return this.removeWindowSafe(temp.windowId);
+        return Promise.resolve();
+      }));
+      workerTemps.clear();
       await this.cleanupActiveCaptureSurfaces();
       if (originalTab?.id) { try { chrome.tabs.update(originalTab.id, { active: true }); } catch (_) {} }
       this.posterQueueRunning = false;
@@ -2420,14 +2426,18 @@ const App = {
           strategy,
           () => workerTemps.get(workerId),
           async () => {
-            const temp = await this.createCaptureWindow();
+            const temp = strategy === 'debugger-cdp'
+              ? await this.openDebuggerSession()
+              : await this.createCaptureWindow();
             workerTemps.set(workerId, temp);
             return temp;
           },
           async () => {
             const temp = workerTemps.get(workerId);
             workerTemps.delete(workerId);
-            if (temp?.windowId != null) await this.removeWindowSafe(temp.windowId);
+            if (!temp) return;
+            if (temp.kind === 'debugger') await this.closeDebuggerSession(temp);
+            else if (temp.windowId != null) await this.removeWindowSafe(temp.windowId);
           }
         );
         await this.validateCapturedPosterResult(result);
@@ -2449,10 +2459,20 @@ const App = {
       if (!this.canUseDebuggerScreenshot()) {
         throw new Error('当前浏览器不支持 Debugger/CDP 截图，已改用降级封面');
       }
+      // Reuse one debugger session per worker instead of spinning up a fresh
+      // tab + attach/detach cycle for every single bookmark.
+      const session = getTemp?.() || await createTemp();
+      if (!session || session.kind !== 'debugger') {
+        await discardTemp?.();
+        throw new Error('CDP 截图会话未就绪');
+      }
       try {
-        const dataUrl = await this.captureBookmarkByDebugger(bookmark.url);
+        const dataUrl = await this.captureBookmarkByDebugger(bookmark.url, session);
         return { dataUrl, engine: 'cdp', source: 'screenshot' };
       } catch (err) {
+        // A fatal session error (detached target, closed tab) means the worker's
+        // reused session is dead — drop it so the next bookmark opens a fresh one.
+        if (this.isFatalDebuggerError(err)) await discardTemp?.();
         console.warn('CDP screenshot failed, using marked poster fallback', bookmark.url, err);
         throw err;
       }
@@ -2489,15 +2509,20 @@ const App = {
     };
 
     if (this.canUseDebuggerScreenshot()) {
-      const cdp = await attempt('CDP 重试', async () => ({
-        dataUrl: await this.captureBookmarkByDebugger(bookmark.url, {
-          captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 3200), 3200),
-          captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 30000), 30000)
-        }),
-        engine: 'cdp',
-        source: 'screenshot'
-      }));
-      if (cdp) return cdp;
+      const session = await this.openDebuggerSession();
+      try {
+        const cdp = await attempt('CDP 重试', async () => ({
+          dataUrl: await this.captureBookmarkByDebugger(bookmark.url, session, {
+            captureDelay: Math.max(Number(this.settings.thumbnails?.captureDelay || 3200), 3200),
+            captureTimeout: Math.max(Number(this.settings.thumbnails?.captureTimeout || 30000), 30000)
+          }),
+          engine: 'cdp',
+          source: 'screenshot'
+        }));
+        if (cdp) return cdp;
+      } finally {
+        await this.closeDebuggerSession(session);
+      }
     }
 
     const windowAttempt = async (label, overrides = {}) => {
@@ -2554,11 +2579,12 @@ const App = {
     });
   },
 
-  async captureBookmarkByDebugger(url, overrides = {}) {
+  // Opens a single hidden tab, attaches the debugger once, and pre-applies the
+  // emulated viewport. The returned session is reused across many bookmarks by
+  // the same worker, which avoids one tab-create + attach/detach + tab-remove
+  // round trip per screenshot.
+  async openDebuggerSession() {
     if (!this.canUseDebuggerScreenshot()) throw new Error('当前浏览器不支持 Debugger/CDP 截图');
-    const viewport = this.captureViewportProfile();
-    const quality = Number(this.settings.thumbnails?.captureQuality || 82);
-    const timeout = Number(overrides.captureTimeout || this.settings.thumbnails?.captureTimeout || 18000);
     const tab = await new Promise((resolve, reject) => {
       chrome.tabs.create({ url: 'about:blank', active: false }, (created) => {
         const err = chrome.runtime?.lastError;
@@ -2566,14 +2592,13 @@ const App = {
       });
     });
     const debuggee = { tabId: tab.id };
-    this.trackCaptureTab(tab.id);
-    await this.ensureCaptureTabWorkspace(tab.id, { collapsed: true });
-    let attached = false;
+    const session = { kind: 'debugger', tabId: tab.id, debuggee, attached: false };
     try {
-      if (this.posterAbort) throw new Error('截图队列已停止');
+      this.trackCaptureTab(tab.id);
+      await this.ensureCaptureTabWorkspace(tab.id, { collapsed: true });
       await this.attachDebugger(debuggee);
-      attached = true;
-      const readyPromise = this.waitForDebuggerPageReady(tab.id, timeout);
+      session.attached = true;
+      const viewport = this.captureViewportProfile();
       await this.debuggerCommand(debuggee, 'Page.enable');
       await this.debuggerCommand(debuggee, 'Network.enable');
       if (viewport.userAgent) {
@@ -2590,10 +2615,56 @@ const App = {
         screenWidth: viewport.screenWidth,
         screenHeight: viewport.screenHeight
       });
-      await this.debuggerCommand(debuggee, 'Page.navigate', { url });
-      await readyPromise;
+      return session;
+    } catch (err) {
+      await this.closeDebuggerSession(session);
+      throw err;
+    }
+  },
+
+  async closeDebuggerSession(session) {
+    if (!session) return;
+    if (session.attached) {
+      try { await this.detachDebugger(session.debuggee); } catch (_) {}
+    }
+    session.attached = false;
+    if (session.tabId != null) await this.removeTabSafe(session.tabId);
+  },
+
+  // A session-level failure (detached target, closed tab, unknown session) means
+  // the reusable session can never recover, so the worker should open a fresh one.
+  isFatalDebuggerError(err) {
+    const message = String((err && err.message) || '');
+    return /detached|target (is )?closed|not attached|session (with given id )?not found|invalid target|target id|debugger.*not attached/i.test(message);
+  },
+
+  // Captures one URL. When `session` is omitted a throwaway session is created
+  // and torn down inside this call (one-off behaviour, used by repair-ladder).
+  // When a reusable `session` is passed the tab + debugger stay alive and only
+  // the page is swapped via Page.navigate, which is far cheaper per bookmark.
+  async captureBookmarkByDebugger(url, session = null, overrides = {}) {
+    if (!this.canUseDebuggerScreenshot()) throw new Error('当前浏览器不支持 Debugger/CDP 截图');
+    const viewport = this.captureViewportProfile();
+    const quality = Number(this.settings.thumbnails?.captureQuality || 82);
+    const timeout = Number(overrides.captureTimeout || this.settings.thumbnails?.captureTimeout || 18000);
+    const captureDelay = Number(overrides.captureDelay || this.settings.thumbnails?.captureDelay || 1800);
+    const ownSession = !session || session.kind !== 'debugger';
+    if (ownSession) session = await this.openDebuggerSession();
+    const { tabId, debuggee } = session;
+    this.trackCaptureTab(tabId);
+    if (ownSession) await this.ensureCaptureTabWorkspace(tabId, { collapsed: true });
+    try {
       if (this.posterAbort) throw new Error('截图队列已停止');
-      await delay(Number(overrides.captureDelay || this.settings.thumbnails?.captureDelay || 1800));
+      // A reused session may have been detached underneath us; re-attach so the
+      // following commands do not fail on a dead target.
+      if (!session.attached) {
+        await this.attachDebugger(debuggee);
+        session.attached = true;
+      }
+      await this.debuggerCommand(debuggee, 'Page.navigate', { url });
+      await this.waitForDebuggerPageReady(tabId, timeout);
+      if (this.posterAbort) throw new Error('截图队列已停止');
+      await delay(captureDelay);
       if (this.posterAbort) throw new Error('截图队列已停止');
       try {
         await this.debuggerCommand(debuggee, 'Runtime.evaluate', {
@@ -2633,9 +2704,8 @@ const App = {
       if (!shot?.data) throw new Error('CDP 未返回截图数据');
       return await posterizeScreenshot(`data:image/jpeg;base64,${shot.data}`, this.posterOptions());
     } finally {
-      if (attached) await this.detachDebugger(debuggee);
-      this.untrackCaptureTab(tab.id);
-      await this.removeTabSafe(tab.id);
+      this.untrackCaptureTab(tabId);
+      if (ownSession) await this.closeDebuggerSession(session);
     }
   },
 

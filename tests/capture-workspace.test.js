@@ -100,9 +100,42 @@ async function testDebuggerWaitStopsWhenTabCloses() {
   console.log('✓ debugger page wait exits when the capture tab closes');
 }
 
+async function testDebuggerSessionLifecycle() {
+  const tabs = [];
+  let attached = 0;
+  let detached = 0;
+  const chrome = {
+    runtime: {},
+    tabs: {
+      create({ url }, cb) { const id = 500 + tabs.length; tabs.push(id); setTimeout(() => cb({ id }), 0); },
+      remove(id, cb) { setTimeout(() => cb(), 0); }
+    },
+    debugger: {
+      attach(debuggee, version, cb) { attached += 1; setTimeout(() => cb(), 0); },
+      detach(debuggee, cb) { detached += 1; setTimeout(() => cb(), 0); },
+      sendCommand(debuggee, method, params, cb) { setTimeout(() => cb({}), 0); }
+    }
+  };
+  const app = loadApp(chrome);
+  app.settings = { thumbnails: { captureWidth: 1365, captureHeight: 768, captureQuality: 82, captureDelay: 50, captureTimeout: 1000 } };
+  const session = await app.openDebuggerSession();
+  assert.strictEqual(session.kind, 'debugger', 'a debugger session is tagged for worker reuse');
+  assert.strictEqual(tabs.length, 1, 'exactly one tab backs the worker session');
+  assert.strictEqual(attached, 1, 'the debugger is attached once when the session opens');
+  await app.closeDebuggerSession(session);
+  assert.strictEqual(detached, 1, 'the debugger is detached on close');
+  assert.strictEqual(tabs.length, 1, 'the backing tab is removed when the session closes');
+  assert.strictEqual(app.isFatalDebuggerError(new Error('Target closed')), true, 'a closed target forces a fresh session');
+  assert.strictEqual(app.isFatalDebuggerError(new Error('Debugger is not attached')), true, 'a detached debugger forces a fresh session');
+  assert.strictEqual(app.isFatalDebuggerError(new Error('Navigation timeout of 30000 ms exceeded')), false, 'navigation timeouts are transient');
+  assert.strictEqual(app.isFatalDebuggerError(new Error('net::ERR_CONNECTION_RESET')), false, 'network errors are transient');
+  console.log('✓ debugger sessions open once and are tagged for worker reuse');
+}
+
 Promise.resolve()
   .then(testConcurrentTabsShareOneGroup)
   .then(testDebuggerWaitStopsWhenTabCloses)
+  .then(testDebuggerSessionLifecycle)
   .then(() => console.log('Capture workspace tests passed.'))
   .catch((error) => {
     console.error(error);

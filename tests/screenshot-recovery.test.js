@@ -36,6 +36,15 @@ async function testRepairUsesFreshWindowAfterTransientFailures() {
 
   app.settings = { thumbnails: { captureDelay: 3200, captureTimeout: 30000 } };
   app.canUseDebuggerScreenshot = () => true;
+  let sessionCount = 0;
+  app.openDebuggerSession = async () => {
+    calls.push('openSession');
+    sessionCount += 1;
+    return { kind: 'debugger', tabId: 900 + sessionCount, debuggee: { tabId: 900 + sessionCount }, attached: true };
+  };
+  app.closeDebuggerSession = async () => {
+    calls.push('closeSession');
+  };
   app.captureBookmarkByDebugger = async () => {
     calls.push('cdp');
     throw new Error('debugger busy');
@@ -68,7 +77,7 @@ async function testRepairUsesFreshWindowAfterTransientFailures() {
 
   assert.strictEqual(result.dataUrl, 'valid-fresh-window');
   assert.strictEqual(result.engine, 'window');
-  assert.deepStrictEqual(calls, ['cdp', 'window:1:3200', 'discard:1', 'window:2:4800']);
+  assert.deepStrictEqual(calls, ['openSession', 'cdp', 'closeSession', 'window:1:3200', 'discard:1', 'window:2:4800']);
   console.log('✓ failed screenshots retry CDP, then a compatibility window, then a fresh window');
 }
 
