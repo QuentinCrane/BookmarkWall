@@ -1,0 +1,100 @@
+.help-card {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: min(704px, 100%);
+  height: 506px;
+  overflow: hidden;
+  padding: 0;
+}
+
+.help-head {
+  align-items: center;
+  padding: 20px 26px 16px;
+  margin: 0;
+}
+
+.help-head > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.help-head h2 { font-size: 23px; }
+.help-head .help-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--p);
+  background: var(--st);
+}
+
+.help-mark .ui-icon { width: 19px; height: 19px; }
+.help-head > button { width: 36px; height: 36px; }
+.help-head > button:hover { background: var(--s); }
+
+.help-topics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 26px;
+  padding: 4px;
+  border: 1px solid var(--bd);
+  border-radius: 11px;
+  background: var(--sb);
+}
+
+.help-topics button {
+  min-height: 42px;
+  padding: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--m);
+  font-weight: 550;
+  white-space: normal;
+}
+
+.help-topics button:hover { color: var(--t); background: var(--c); }
+.help-topics button[aria-selected="true"] { color: var(--p); border-color: var(--bd); background: var(--c); }
+.help-topics button:focus-visible { outline-offset: -2px; }
+
+.help-content {
+  --scrollbar-surface: var(--c);
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.help-topic { padding: 20px 26px 26px; }
+.help-topic:focus-visible { outline: 2px solid var(--p); outline-offset: -3px; }
+.help-topic article + article { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--bd); }
+.help-topic h3 { margin-bottom: 5px; }
+.help-topic p { max-width: 60ch; color: var(--m); line-height: 1.65; }
+
+.help-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 26px;
+  border-top: 1px solid var(--bd);
+}
+
+.help-action {
+  min-height: 36px;
+  border-color: transparent;
+  background: var(--st);
+  color: var(--p);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.help-action:hover { border-color: var(--p); background: var(--st); }
+.help-action > :last-child { margin-left: 3px; }
+
+@media (max-width: 620px) {
+  .help-card { height: 550px; }
+  .help-head { padding: 16px 14px 12px; }
+  .help-head h2 { font-size: 20px; }
+  .help-topics { margin-inline: 14px; }
+  .help-topics button { gap: 4px; padding-inline: 2px; font-size: 12px; }
+  .help-topics .ui-icon { width: 13px; height: 13px; }
+  .help-topic { padding: 16px 14px 20px; }
+  .help-actions { padding-inline: 14px; }
+}

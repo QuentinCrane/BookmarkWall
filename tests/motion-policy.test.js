@@ -235,6 +235,7 @@ async function testDeferredWorkAndOverlap() {
   // names the new run depends on.
   coordinator.run({ grid, update: () => {} });
   const second = grid.items[0].style.viewTransitionName;
+  ok(settled === 1, 'superseded transactions flush their deferred work');
   ok(second === viewTransitionNameFor('1'), 'the newer transaction renames the cards it owns');
   ok(coordinator.stats.superseded === 1, 'overlapping transactions are counted');
   coordinator._settle(1);
@@ -250,6 +251,31 @@ async function testDeferredWorkAndOverlap() {
   liveCoordinator.afterSettled(() => { flushed += 1; });
   await tick();
   ok(flushed === 1, 'deferred work runs once the snapshot settles');
+}
+
+async function testWatchdogRespectsFinishedTransition() {
+  let fireWatchdog = null;
+  const doc = makeDoc({
+    manualFinish: true,
+    setTimeout: (fn) => { fireWatchdog = fn; return 7; },
+    clearTimeout: () => { fireWatchdog = null; }
+  });
+  const grid = makeGrid([makeCard('1', rect(20, 20, 200, 150))]);
+  const coordinator = new MotionCoordinator(doc, { watchdogMs: 5 });
+  coordinator.run({ grid, update: () => {} });
+  await tick();
+  ok(typeof fireWatchdog === 'function', 'an armed watchdog exists while a transition runs');
+
+  // Simulate a finished promise resolving just before the watchdog fires.
+  coordinator.active.finishedSettled = true;
+  fireWatchdog();
+  ok(coordinator.isRunning(), 'the watchdog leaves a finished transition to its own settle callback');
+
+  doc.finishTransition();
+  await tick();
+  ok(!coordinator.isRunning() && coordinator.stats.completed === 1,
+    'a finished transition still settles exactly once');
+  ok(!grid.items[0].style.viewTransitionName, 'names are cleared after the finished transition settles');
 }
 
 async function testLeavingCards() {
@@ -306,14 +332,17 @@ async function testMorph() {
 
 function testAssetsWired() {
   const html = fs.readFileSync('index.html', 'utf8');
-  const css = fs.readFileSync('src/styles.css', 'utf8');
-  const app = fs.readFileSync('src/app.js', 'utf8');
+  const css = fs.readFileSync('src/styles.css', 'utf8') + fs.readFileSync('src/motion.css', 'utf8');
+  const app = require('./helpers/app-source').appSource();
   ok(html.indexOf('src/motion.js') > -1 && html.indexOf('src/motion.js') < html.indexOf('src/app.js'), 'index.html loads motion.js before app.js');
   ok(html.includes('id="editPreview"') && html.includes('data-motion-poster'), 'the edit dialog exposes a shared poster target');
   ok(css.includes('::view-transition-group(*)') && css.includes('html.bw-vt-running .poster-card'), 'CSS pauses the old stagger while a snapshot runs');
   ok(!/view-transition-name\s*:/.test(css), 'no static view-transition-name leaks between page loads');
   ok(app.includes("runLayoutMotion('sort'") && app.includes("runLayoutMotion('size'") && app.includes("runLayoutMotion('aspect'"), 'sort, size and aspect changes share one motion path');
   ok(app.includes('motion.afterSettled') && app.includes('cancelProgressiveCardRender'), 'progressive card rendering waits for the transition');
+  const motionSrc = fs.readFileSync(path.join('src', 'motion.js'), 'utf8');
+  ok(motionSrc.includes('finishedSettled'), 'the watchdog distinguishes finished animations from stuck ones');
+  ok(!motionSrc.includes('The DOM update already ran here'), 'the morph fallback comment no longer misleads');
 }
 
 async function main() {
@@ -324,6 +353,7 @@ async function main() {
   await testFallbacks();
   await testThrowAndAbort();
   await testDeferredWorkAndOverlap();
+  await testWatchdogRespectsFinishedTransition();
   await testLeavingCards();
   await testMorph();
   testAssetsWired();

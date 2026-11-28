@@ -7,24 +7,26 @@ BookmarkWall 是一个 Manifest V3 浏览器扩展，用海报墙的方式整理
 ## 特性
 
 - 原生书签管理：读取浏览器书签树，支持搜索、排序、文件夹筛选、最近添加、未分类和重复书签检测
-- 海报墙视图：统一 16:9 或竖向海报卡片，优先展示本地预览，授权后生成真实网页截图
+- 轻量首页：一个搜索框，排序、显示和整理菜单；点击卡片直接打开网页，进入整理后批量选择
+- 海报墙视图：横向或竖向海报，优先展示本机缓存，授权后仅为屏幕内及下一屏生成截图
 - 整理操作：多选、拖拽移动、编辑标题/URL、删除、撤销和批量移动
-- 安全备份：首次引导和设置页都提供全部书签 HTML / JSON 导出
-- 截图管线：支持增强 CDP 后台截图、手动临时窗口补拍、公开网页封面、本地设计海报兜底
-- 并发控制：截图队列支持 1-63 并发，可停止，并显示进度
+- 安全备份提供首次引导中的 HTML 导出，以及数据与备份设置中的 HTML / JSON 导出。
+- 截图可按当前屏幕、指定文件夹、已选书签或当前列表生成。网页海报设置可分别调整加载超时、加载后延时以及图片和字体的等待上限。
+- 按需队列：默认同时处理 2 个网页，提供低占用 / 标准预设，高级参数支持 1–8 并发；单一进度条支持暂停和停止
 - 可选 AI：支持 OpenAI-Compatible API，默认关闭，建议必须预览确认后才会应用
-- 本地优先：书签、截图缓存、设置和 API Key 保存在本机扩展存储中，设置导出默认脱敏 API Key
+- 本地优先：图片以 Blob 存入 IndexedDB，设置和 AI 建议保存在扩展存储；旧海报缓存自动迁移，设置导出默认脱敏 API Key
+- 合规说明：权限用途与数据处理见 [隐私政策](docs/PRIVACY.md)（[可托管 HTML](docs/privacy.html)），商店上架材料见 [STORE_LISTING.md](docs/STORE_LISTING.md)
 - 无构建依赖：原生 HTML / CSS / JavaScript，无前端框架和远程运行时依赖
 
 ## 截图
 
 | 首次引导 | 海报墙主页 |
 | --- | --- |
-| ![首次引导](docs/screenshots/bookmarkwall-onboarding-final.png) | ![海报墙主页](docs/screenshots/bookmarkwall-dashboard-final.png) |
+| ![首次引导](docs/store/screenshot-onboarding.png) | ![海报墙主页](docs/store/screenshot-dashboard.png) |
 
 | 设置页 | AI 预整理 |
 | --- | --- |
-| ![设置页](docs/screenshots/bookmarkwall-settings-final.png) | ![AI 预整理](docs/screenshots/bookmarkwall-ai-final.png) |
+| ![设置页](docs/store/screenshot-settings.png) | ![AI 预整理](docs/store/screenshot-ai.png) |
 
 ## 安装
 
@@ -37,7 +39,7 @@ BookmarkWall 是一个 Manifest V3 浏览器扩展，用海报墙的方式整理
 5. 选择项目根目录
 6. 点击扩展图标打开 BookmarkWall
 
-首次进入时，扩展会先显示引导页。确认前它不会读取完整书签树、不会访问书签网页，也不会启动截图队列。勾选截图授权并点击开始后，才会为当前可见书签生成真实海报。
+首次进入时，扩展会先显示引导页。选择“只浏览书签”后才读取书签树；勾选授权并点击“开启按需海报”后，才会访问屏幕附近的书签网页。设置分为「外观与布局」「网页海报」「AI 整理」和「数据与备份」。可直接搜索设置项，调整布局时先看示例，点击「保存设置」后应用到书签墙。整理菜单也能直接打开 AI 配置。
 
 ### 从 ZIP 加载
 
@@ -48,11 +50,8 @@ manifest.json
 index.html
 background.js
 src/
-assets/
-docs/
-README.md
+assets/     # 运行时图标与引导示例
 LICENSE
-package.json
 ```
 
 ## 开发
@@ -62,6 +61,14 @@ package.json
 ```bash
 npm run verify
 ```
+
+只预览界面（演示书签，不读取浏览器个人数据）：
+
+```bash
+npm run preview
+```
+
+打开 `http://127.0.0.1:8769/?noauto`。预览服务器为本地模块设置正确的 MIME 类型，避免 Windows 默认 HTTP 服务把 JavaScript 识别成纯文本。
 
 脚本说明：
 
@@ -93,17 +100,18 @@ npm run package
 
 输出文件位于 `dist/bookmarkwall-<version>.zip`。建议不要把 `dist/`、本地调试目录和参考素材提交到 GitHub。发布前请参考 [Release Checklist](docs/RELEASE_CHECKLIST.md)。
 
+发行包只包含运行代码、必要图片和许可证。开发文档、展示截图、测试和源图标保留在仓库中。
+
 ## 权限说明
 
 BookmarkWall 申请的权限都用于本地书签整理和海报生成：
 
 - `bookmarks`：读取、移动、重命名和删除浏览器原生书签
-- `storage` / `unlimitedStorage`：保存设置、截图缓存、AI 建议和本地状态
-- `tabs` / `activeTab`：创建截图标签页、恢复原标签页、打开或切回主页面，并执行备用截图
+- `storage`：保存设置、截图缓存、AI 建议和本地状态
+- `tabs`：创建截图标签页、恢复原标签页、打开或切回主页面，并执行备用截图
 - `tabGroups`：把批量截图临时标签页收进折叠的“BookmarkWall 截图工作区”，减少标签栏干扰
 - `scripting`：截图前滚动页面到顶部，减少截到中间位置的概率
-- `debugger`：通过 Chrome DevTools Protocol 生成真实网页截图，按需请求
-- `http://*/*` / `https://*/*`：访问用户书签对应网页，用于截图或读取公开封面，按需请求
+- `<all_urls>`（`optional_host_permissions`）：访问用户书签对应网页并通过 `captureVisibleTab()` 生成截图或读取公开封面，按需请求
 
 更多说明见 [隐私与权限说明](docs/PRIVACY.md) 和 [商店上架材料草案](docs/STORE_LISTING.md)。
 
@@ -125,7 +133,6 @@ BookmarkWall 申请的权限都用于本地书签整理和海报生成：
 - [测试说明](docs/TESTING.md)
 - [隐私与权限说明](docs/PRIVACY.md)
 - [首次引导与截图授权说明](docs/ONBOARDING_AND_CONSENT.md)
-- [本地兜底海报设计说明](docs/FALLBACK_POSTER_DESIGN.md)
 - [发布检查清单](docs/RELEASE_CHECKLIST.md)
 - [Release Notes](docs/RELEASE_NOTES.md)
 

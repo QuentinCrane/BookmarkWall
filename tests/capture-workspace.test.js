@@ -1,4 +1,3 @@
-const fs = require('fs');
 const assert = require('assert');
 const vm = require('vm');
 
@@ -24,7 +23,7 @@ function loadApp(chrome) {
     BookmarkUtils: {}
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  vm.runInNewContext(require('./helpers/app-source').appSource(), sandbox, { filename: 'src/app.js' });
   return sandbox.window.App;
 }
 
@@ -69,73 +68,58 @@ async function testConcurrentTabsShareOneGroup() {
 
   assert.deepStrictEqual([...new Set(ids)], [100], 'all concurrent capture tabs use the same group');
   assert.strictEqual(groupCalls.filter((call) => call.groupId == null).length, 1, 'only one group is created');
+  assert.strictEqual(groupCalls.find((call) => call.groupId == null).createProperties.windowId, 10, 'new tab group stays in the capture window instead of moving to the current window');
   assert.strictEqual(groupCalls.filter((call) => call.groupId === 100).length, 3, 'remaining tabs join the existing group');
   console.log('✓ concurrent screenshot tabs share one tab group');
 }
 
-function chromeEvent() {
-  const listeners = new Set();
-  return {
-    listeners,
-    addListener(listener) { listeners.add(listener); },
-    removeListener(listener) { listeners.delete(listener); },
-    emit(...args) { [...listeners].forEach((listener) => listener(...args)); }
-  };
-}
-
-async function testDebuggerWaitStopsWhenTabCloses() {
-  const onEvent = chromeEvent();
-  const onDetach = chromeEvent();
-  const onRemoved = chromeEvent();
-  const chrome = { runtime: {}, debugger: { onEvent, onDetach }, tabs: { onRemoved } };
+function testCaptureWindowBoundsClampToSmallScreen() {
+  const chrome = { runtime: {} };
   const app = loadApp(chrome);
-  const started = Date.now();
-  const waiting = app.waitForDebuggerPageReady(7, 1000);
-  onRemoved.emit(7);
-  await waiting;
-  assert(Date.now() - started < 200, 'closed capture tabs should end the wait immediately');
-  assert.strictEqual(onEvent.listeners.size, 0);
-  assert.strictEqual(onDetach.listeners.size, 0);
-  assert.strictEqual(onRemoved.listeners.size, 0);
-  console.log('✓ debugger page wait exits when the capture tab closes');
+  app.settings = { thumbnails: { captureWidth: 1920, captureHeight: 1080, posterAspect: 'landscape' } };
+  // Default sandbox screen is 1440x900, smaller than 1920x1080.
+  const bounds = app.captureWindowBounds();
+  assert(bounds.width <= 1440 && bounds.height <= 900, 'capture window is clamped inside available screen space');
+  assert(bounds.left >= 0 && bounds.top >= 0, 'capture window placement stays on-screen');
+  assert(bounds.left + bounds.width <= 1440 && bounds.top + bounds.height <= 900, 'capture window never exceeds screen bounds');
+  console.log('✓ capture window bounds clamp inside small or scaled displays');
 }
 
-async function testDebuggerSessionLifecycle() {
-  const tabs = [];
-  let attached = 0;
-  let detached = 0;
-  const chrome = {
+function testCropPreservesPageHeader() {
+  const chrome = { runtime: {} };
+  const app = loadApp(chrome);
+  const { fitAspectInside } = app.posterHelpers;
+  const crop = fitAspectInside({ x: 0, y: 0, w: 1440, h: 900 }, 1440, 900, 16 / 9);
+  assert.strictEqual(crop.y, 0, '16:9 crop anchors to the top edge so website headers are never sliced off');
+  assert.strictEqual(crop.w, 1440);
+  assert.strictEqual(crop.h, 810);
+  console.log('✓ poster crop preserves top website headers');
+}
+
+async function testWorkerTabReleaseKeepsCaptureWindow() {
+  const removed = [];
+  const app = loadApp({
     runtime: {},
-    tabs: {
-      create({ url }, cb) { const id = 500 + tabs.length; tabs.push(id); setTimeout(() => cb({ id }), 0); },
-      remove(id, cb) { setTimeout(() => cb(), 0); }
-    },
-    debugger: {
-      attach(debuggee, version, cb) { attached += 1; setTimeout(() => cb(), 0); },
-      detach(debuggee, cb) { detached += 1; setTimeout(() => cb(), 0); },
-      sendCommand(debuggee, method, params, cb) { setTimeout(() => cb({}), 0); }
-    }
-  };
-  const app = loadApp(chrome);
-  app.settings = { thumbnails: { captureWidth: 1365, captureHeight: 768, captureQuality: 82, captureDelay: 50, captureTimeout: 1000 } };
-  const session = await app.openDebuggerSession();
-  assert.strictEqual(session.kind, 'debugger', 'a debugger session is tagged for worker reuse');
-  assert.strictEqual(tabs.length, 1, 'exactly one tab backs the worker session');
-  assert.strictEqual(attached, 1, 'the debugger is attached once when the session opens');
-  await app.closeDebuggerSession(session);
-  assert.strictEqual(detached, 1, 'the debugger is detached on close');
-  assert.strictEqual(tabs.length, 1, 'the backing tab is removed when the session closes');
-  assert.strictEqual(app.isFatalDebuggerError(new Error('Target closed')), true, 'a closed target forces a fresh session');
-  assert.strictEqual(app.isFatalDebuggerError(new Error('Debugger is not attached')), true, 'a detached debugger forces a fresh session');
-  assert.strictEqual(app.isFatalDebuggerError(new Error('Navigation timeout of 30000 ms exceeded')), false, 'navigation timeouts are transient');
-  assert.strictEqual(app.isFatalDebuggerError(new Error('net::ERR_CONNECTION_RESET')), false, 'network errors are transient');
-  console.log('✓ debugger sessions open once and are tagged for worker reuse');
+    tabs: { remove(id, callback) { removed.push(`tab:${id}`); callback(); } },
+    windows: { remove(id, callback) { removed.push(`window:${id}`); callback(); } }
+  });
+  app.trackCaptureWindow(10);
+  app.trackCaptureTab(1);
+  app.trackCaptureTab(2);
+  await app.releaseCaptureTemp({ windowId: 10, tabId: 1 });
+  assert.deepStrictEqual(removed, ['tab:1']);
+  assert(app.activeCaptureWindows.has(10) && app.activeCaptureTabs.has(2));
+  await app.cleanupActiveCaptureSurfaces();
+  assert.deepStrictEqual(removed, ['tab:1', 'window:10', 'tab:2']);
+  assert.strictEqual(app.activeCaptureWindows.size + app.activeCaptureTabs.size, 0);
+  console.log('✓ releasing one worker keeps the shared window and remaining tabs available');
 }
 
 Promise.resolve()
   .then(testConcurrentTabsShareOneGroup)
-  .then(testDebuggerWaitStopsWhenTabCloses)
-  .then(testDebuggerSessionLifecycle)
+  .then(testCaptureWindowBoundsClampToSmallScreen)
+  .then(testCropPreservesPageHeader)
+  .then(testWorkerTabReleaseKeepsCaptureWindow)
   .then(() => console.log('Capture workspace tests passed.'))
   .catch((error) => {
     console.error(error);

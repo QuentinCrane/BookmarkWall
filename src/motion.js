@@ -100,6 +100,7 @@
     constructor(doc, options = {}) {
       this.doc = doc || (typeof document !== 'undefined' ? document : null);
       this.maxCards = Number.isFinite(options.maxCards) ? options.maxCards : DEFAULT_MAX_CARDS;
+      this.viewportCards = options.viewportCards;
       this.watchdogMs = Number.isFinite(options.watchdogMs) ? options.watchdogMs : WATCHDOG_MS;
       this.matchMedia = options.matchMedia
         || (this.doc && this.doc.defaultView && typeof this.doc.defaultView.matchMedia === 'function'
@@ -155,7 +156,7 @@
     }
 
     collect(grid, maxCards) {
-      const cards = this.gridCards(grid);
+      const cards = this.viewportCards ? this.viewportCards(grid) : this.gridCards(grid);
       if (!cards.length) return [];
       const viewport = this._viewport();
       if (!viewport.width || !viewport.height) return [];
@@ -197,13 +198,18 @@
     }
 
     _begin(cause) {
-      if (this.active) this.stats.superseded += 1;
+      if (this.active) {
+        this.stats.superseded += 1;
+        // A superseded transaction will never settle on its own. Flush its
+        // deferred callbacks now so they are not stranded until the next run.
+        this._flushSettled();
+      }
       this._serial += 1;
       this.releaseNames();
       // The new state is swapped in one frame: cross-fading the page would
       // double-expose its text and make the dialog look see-through.
       this._flag(true);
-      this.active = { token: this._serial, cause, transition: null };
+      this.active = { token: this._serial, cause, transition: null, finishedSettled: false };
       return this._serial;
     }
 
@@ -214,6 +220,10 @@
       if (!setTimer || !this.watchdogMs) return;
       this._watchdog = setTimer(() => {
         this._watchdog = 0;
+        if (!this.active || this.active.token !== token) return;
+        // A finished transition already schedules its own settle; only force
+        // one when the animation is genuinely stuck.
+        if (this.active.finishedSettled) return;
         this._settle(token);
       }, this.watchdogMs);
     }
@@ -261,7 +271,13 @@
         });
       }
       if (transition && typeof transition.finished === 'object' && transition.finished) {
-        transition.finished.then(settle, settle);
+        const markFinished = () => {
+          if (this.active && this.active.token === token) this.active.finishedSettled = true;
+        };
+        transition.finished.then(
+          () => { markFinished(); settle(); },
+          () => { markFinished(); settle(); }
+        );
       } else {
         settle();
       }
@@ -375,7 +391,8 @@
         this.releaseNames();
         this._flag(false);
         this.stats.failed += 1;
-        // The DOM update already ran here, so the caller must not run it twice.
+        // startViewTransition threw before the DOM update ran, so this is the
+        // only (compensating) update for the failed transition.
         update();
         this._flushSettled();
         return true;
@@ -400,9 +417,6 @@
     visibleRatio,
     rectIsEligible,
     collectCandidates,
-    MotionCoordinator,
-    createMotionCoordinator(doc, options) {
-      return new MotionCoordinator(doc, options);
-    }
+    MotionCoordinator
   };
 });

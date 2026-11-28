@@ -26,7 +26,7 @@ function loadApp() {
     BookmarkUtils: require('../src/bookmark-utils.js')
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  vm.runInNewContext(require('./helpers/app-source').appSource(), sandbox, { filename: 'src/app.js' });
   return sandbox.window.App;
 }
 

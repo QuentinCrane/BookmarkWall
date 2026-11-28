@@ -39,11 +39,20 @@ test('flattens bookmark tree into folders and bookmarks with parentId/index', ()
 });
 
 test('counts bookmarks under nested folders', () => {
-  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'A', children: [{ id: '2', title: 'B', children: [{ id: '3', title: 'x', url: 'https://x.com' }] }] }] }];
+  const tree = [{ id: '0', title: '', children: [
+    { id: '1', title: 'A', children: [
+      { id: '2', title: 'x', url: 'https://x.com' },
+      { id: '3', title: 'B', children: [{ id: '4', title: 'y', url: 'https://y.com' }] }
+    ] },
+    { id: '5', title: 'outside', url: 'https://z.com' }
+  ] }];
   const counts = utils.folderCounts(tree);
-  assert.strictEqual(counts['0'], 1);
-  assert.strictEqual(counts['1'], 1);
-  assert.strictEqual(counts['2'], 1);
+  assert.strictEqual(counts['0'], 3);
+  assert.strictEqual(counts['1'], 2);
+  assert.strictEqual(counts['3'], 1);
+  const { folders, bookmarks } = utils.flattenTree(tree);
+  const folderIds = folders.map(({ bookmarkStart, bookmarkCount }) => bookmarks.slice(bookmarkStart, bookmarkStart + bookmarkCount).map(({ id }) => id));
+  assert.deepStrictEqual(folderIds, [['2', '4'], ['4']]);
 });
 
 test('computes domain statistics sorted by count', () => {

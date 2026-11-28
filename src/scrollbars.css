@@ -1,0 +1,26 @@
+@media (forced-colors: none) {
+  .themed-scrollbar::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+
+  .folder-tree.themed-scrollbar::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .themed-scrollbar::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  .themed-scrollbar::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--m) 80%, var(--scrollbar-surface, var(--sb))) padding-box;
+  }
+
+  .themed-scrollbar::-webkit-scrollbar-thumb:hover,
+  .themed-scrollbar::-webkit-scrollbar-thumb:active {
+    background-color: var(--m);
+  }
+}

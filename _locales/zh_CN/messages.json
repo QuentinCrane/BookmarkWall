@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "书签海报墙",
+    "description": "扩展名称，显示在扩展管理页与工具栏中"
+  },
+  "extDescription": {
+    "message": "像整理海报墙一样整理 Chrome / Edge 原生书签，支持真实网页截图海报与本地备份。",
+    "description": "扩展简短描述，不超过 132 个字符"
+  },
+  "actionTitle": {
+    "message": "打开书签海报墙",
+    "description": "工具栏按钮的悬停提示"
+  }
+}

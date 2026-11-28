@@ -46,16 +46,20 @@
       const effectiveParentId = node.parentId ?? parentId;
       const effectiveIndex = node.index ?? index;
       const currentPath = node.id === '0' ? [] : [...path, title];
+      let folder;
       if (isFolder && node.id !== '0') {
-        folders.push({
+        folder = {
           id: String(node.id),
           parentId: effectiveParentId == null ? undefined : String(effectiveParentId),
           title,
           path: currentPath.join(' / '),
           children: node.children || [],
           dateAdded: node.dateAdded || 0,
-          index: effectiveIndex
-        });
+          index: effectiveIndex,
+          bookmarkStart: bookmarks.length,
+          bookmarkCount: 0
+        };
+        folders.push(folder);
       }
       if (!isFolder) {
         bookmarks.push({
@@ -70,6 +74,8 @@
         });
       }
       (node.children || []).forEach((child, childIndex) => walk(child, currentPath, node.id, childIndex));
+      // Descendant bookmarks occupy one continuous range in depth-first order.
+      if (folder) folder.bookmarkCount = bookmarks.length - folder.bookmarkStart;
     };
     (Array.isArray(nodes) ? nodes : [nodes]).forEach((n, i) => walk(n, parentPath, undefined, i));
     return { folders, bookmarks };
@@ -93,11 +99,11 @@
     return map;
   }
 
-  function detectDuplicates(bookmarks) {
+  function detectDuplicates(bookmarks, keyForBookmark = (bookmark) => normalizeUrl(bookmark.url)) {
     const groups = new Map();
     bookmarks.forEach((b) => {
       if (!b.url) return;
-      const key = normalizeUrl(b.url);
+      const key = keyForBookmark(b);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(b);
     });

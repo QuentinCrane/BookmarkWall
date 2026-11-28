@@ -25,7 +25,7 @@ function loadApp() {
     BookmarkUtils: require('../src/bookmark-utils.js')
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  vm.runInNewContext(require('./helpers/app-source').appSource(), sandbox, { filename: 'src/app.js' });
   return { app: sandbox.window.App, sandbox };
 }
 
@@ -92,9 +92,88 @@ async function testFailedEditDoesNotCreateUndoEntry() {
   console.log('✓ failed bookmark edits do not create invalid undo entries');
 }
 
+async function testSaveEditRejectsUnsafeUrl() {
+  const { app, sandbox } = loadApp();
+  const elements = {
+    '#editTitle': { value: 'New title' },
+    '#editUrl': { value: 'javascript:alert(1)' }
+  };
+  sandbox.document.querySelector = (selector) => elements[selector] || null;
+  app.settings = { safety: { requireBackupBeforeOrganize: false } };
+  app.editingId = 'b1';
+  app.bookmarkById = new Map([['b1', { id: 'b1', title: 'Old title', url: 'https://example.com' }]]);
+  let updates = 0;
+  app.adapter = { update: async () => { updates += 1; } };
+  app.showToast = (message) => { app.lastToast = message; };
+
+  await app.saveEdit();
+
+  assert.strictEqual(updates, 0, 'an unsafe bookmark URL is never written back');
+  assert.match(app.lastToast, /http/, 'the user is told only http(s) links are allowed');
+  console.log('✓ unsafe bookmark URLs are rejected before saving');
+}
+
+function testEditConfidenceIsNumericOnly() {
+  const { app, sandbox } = loadApp();
+  const boxes = {
+    '#editTitle': { value: '' },
+    '#editUrl': { value: 'https://example.com' },
+    '#editFolderPath': { textContent: '' },
+    '#editOpenBtn': { href: '' },
+    '#editAiBox': { innerHTML: '' }
+  };
+  sandbox.document.querySelector = (selector) => boxes[selector] || null;
+  app.settings.ai.enabled = true;
+  app.editingId = 'b1';
+  app.bookmarkById = new Map([['b1', { id: 'b1', title: 'Title', url: 'https://example.com', folderPath: 'Folder' }]]);
+  app.aiRecommendations = { b1: { confidence: '<img src=x onerror=alert(1)>', suggestedFolder: 'X', reason: 'ok' } };
+  app.renderEditPreview = () => {};
+  app.openModal = () => {};
+
+  app.openEdit('b1');
+
+  assert.ok(!/<img|onerror=|<script/i.test(boxes['#editAiBox'].innerHTML), 'AI confidence cannot inject markup into the edit dialog');
+  assert.match(boxes['#editAiBox'].innerHTML, /置信度：0%/, 'a non-numeric confidence falls back to 0');
+  const row = app.renderAiResultRow({ ...app.aiRecommendations.b1, bookmarkId: 'b1' });
+  assert.ok(!row.includes('onerror='), 'the result list also treats confidence as numeric data');
+  assert.ok(row.includes('class="confidence">0%</div>'), 'invalid result confidence displays zero');
+  console.log('✓ AI confidence is rendered as a number only');
+}
+
+function testModalBackdropClosesOnce() {
+  const { app, sandbox } = loadApp();
+  const handlers = {};
+  const modal = {
+    dataset: {},
+    addEventListener: (type, fn) => { handlers[type] = fn; }
+  };
+  sandbox.document.querySelector = (selector) =>
+    ['#settingsModal', '#moveModal', '#editModal', '#aiModal'].includes(selector) ? modal : null;
+  let closes = 0;
+  app.closeSettings = () => { closes += 1; };
+  app.closeModal = () => { closes += 1; };
+
+  app.bindModalBackdropClose();
+  if (handlers.pointerdown) handlers.pointerdown({ target: modal });
+  if (handlers.pointerup) handlers.pointerup({ target: modal });
+  if (handlers.click) handlers.click({ target: modal });
+
+  assert.strictEqual(closes, 1, 'a backdrop click closes the dialog exactly once');
+  console.log('✓ backdrop clicks close a dialog exactly once');
+}
+
+function testSafeLinkHelpersAreWired() {
+  const app = require('./helpers/app-source').appSource();
+  assert(app.includes('isSafeBookmarkUrl') && app.includes('safeOpenUrl'),
+    'bookmark links use a shared protocol allowlist');
+  assert(!app.includes("addEventListener('pointerup'"), 'backdrop close is bound to a single event type');
+  console.log('✓ safe link helpers are wired and backdrop handlers are deduplicated');
+}
+
 function testShiftSelectionUsesVisibleRange() {
   const { app } = loadApp();
   app.renderedBookmarkIds = ['b1', 'b2', 'b3', 'b4', 'b5'];
+  app.cardElementById = new Map(['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => [id, {}]));
   app.selectedIds = new Set();
   app.syncCardSelection = () => {};
   app.renderBulkBar = () => {};
@@ -104,6 +183,171 @@ function testShiftSelectionUsesVisibleRange() {
 
   assert.deepStrictEqual([...app.selectedIds], ['b2', 'b3', 'b4', 'b5']);
   console.log('✓ shift selection includes the full visible bookmark range');
+}
+
+function testShiftRangeSkipsNotYetRenderedCards() {
+  const { app } = loadApp();
+  app.renderedBookmarkIds = ['b1', 'b2', 'b3', 'b4', 'b5'];
+  // Progressive rendering has only inserted the first three cards so far.
+  app.cardElementById = new Map(['b1', 'b2', 'b3'].map((id) => [id, {}]));
+  app.selectedIds = new Set();
+  app.syncCardSelection = () => {};
+  app.renderBulkBar = () => {};
+
+  app.toggleSelect('b2');
+  app.toggleSelect('b5', true);
+
+  assert.deepStrictEqual([...app.selectedIds], ['b2', 'b5']);
+  assert.ok(!app.selectedIds.has('b4'), 'a card that is not rendered yet is never selected by a shift range');
+  console.log('✓ shift ranges never select cards that are not on the wall yet');
+}
+
+function testSelectionIsPrunedToVisibleBookmarks() {
+  const { app } = loadApp();
+  app.selectedIds = new Set(['b1', 'b2', 'b3']);
+  app.selectionAnchorId = 'b3';
+
+  const removed = app.pruneSelectionToVisible([{ id: 'b1' }, { id: 'b4' }]);
+
+  assert.strictEqual(removed, 2, 'two invisible selections are dropped');
+  assert.deepStrictEqual([...app.selectedIds], ['b1']);
+  assert.strictEqual(app.selectionAnchorId, '', 'an invisible range anchor is reset');
+  console.log('✓ search and filter changes prune invisible selections');
+}
+
+function testSearchInputsAreNormalized() {
+  const { app, sandbox } = loadApp();
+  const inputs = {
+    '#searchInput': { value: '  hello  ' },
+    '#searchClearBtn': { toggleAttribute() {} }
+  };
+  sandbox.document.querySelector = (selector) => inputs[selector] || null;
+  app.queueMainRender = () => {};
+
+  app.updateSearchQuery(inputs['#searchInput'].value);
+  assert.strictEqual(app.query, 'hello');
+  assert.strictEqual(inputs['#searchInput'].value, '  hello  ', 'typing preserves spacing in the active input');
+
+  inputs['#searchInput'].value = '   ';
+  app.updateSearchQuery(inputs['#searchInput'].value);
+  assert.strictEqual(app.query, '');
+  assert.strictEqual(inputs['#searchInput'].value, '', 'whitespace-only input is cleared');
+  console.log('✓ search uses a trimmed query and clears whitespace-only input');
+}
+
+function testUnsafeEditLinkIsDisabled() {
+  const { app, sandbox } = loadApp();
+  const openBtn = {
+    href: 'https://previous.example',
+    attrs: {},
+    setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute(key) { delete this.attrs[key]; if (key === 'href') this.href = ''; }
+  };
+  const boxes = {
+    '#editTitle': { value: '' },
+    '#editUrl': { value: '' },
+    '#editFolderPath': { textContent: '' },
+    '#editOpenBtn': openBtn,
+    '#editAiBox': { innerHTML: '' }
+  };
+  sandbox.document.querySelector = (selector) => boxes[selector] || null;
+  app.editingId = 'b1';
+  app.bookmarkById = new Map([['b1', { id: 'b1', title: 'Title', url: 'javascript:alert(1)', folderPath: 'Folder' }]]);
+  app.renderEditPreview = () => {};
+  app.openModal = () => {};
+
+  app.openEdit('b1');
+
+  assert.strictEqual(openBtn.href, '', 'an unsafe bookmark does not leave a clickable # link');
+  assert.strictEqual(openBtn.attrs['aria-disabled'], 'true', 'the open action is marked unavailable');
+  console.log('✓ unsafe bookmarks cannot open a second extension tab');
+}
+
+function testHistoryClosesUnmanagedModals() {
+  const { app } = loadApp();
+  const closed = [];
+  const opened = [];
+  app.closeModal = (selector) => closed.push(selector);
+  app.openModal = (selector) => opened.push(selector);
+  app.render = () => {};
+  app.renderLockedState = () => {};
+
+  app.applyAppHistoryState({ view: 'all', modal: null, settingsTab: 'basic' });
+
+  ['#moveModal', '#editModal', '#aiModal'].forEach((selector) => {
+    assert.ok(closed.includes(selector), `${selector} is closed on browser back/forward`);
+  });
+  console.log('✓ back/forward closes dialogs that are not part of history');
+
+  closed.length = 0;
+  app.applyAppHistoryState({ view: 'all', modal: 'help', settingsTab: 'thumbnail' });
+  assert.deepStrictEqual(opened, ['#helpModal']);
+  assert.ok(closed.includes('#onboardingModal') && closed.includes('#settingsModal'));
+  assert.ok(!closed.includes('#helpModal'));
+  console.log('✓ browser history restores the help dialog and closes other dialogs');
+}
+
+function testLegacyUiStaysRemoved() {
+  const app = require('./helpers/app-source').appSource();
+  const motion = fs.readFileSync('src/motion.js', 'utf8');
+  const dead = ['generateThumbnails', 'ensureBatchPermissions', 'ensureUrlPermission',
+    'hasRequiredHostAccess', 'originPattern', 'collectBookmarkIdsInFolder',
+    'estimateCacheEntryBytes', 'createMotionCoordinator', 'posterAfterConsent',
+    'guideStopPosters', 'bindCardEvents', '--depth', 'sideSearchInput',
+    'openThumbnailConfirm', 'renderThumbnailGuide', 'ensureDebuggerPermission', 'captureBookmarkByDebugger', 'TOOLBAR_SELECT_IDS'];
+  dead.forEach((name) => {
+    assert.ok(!app.includes(name) && !motion.includes(name), `${name} should stay removed`);
+  });
+  ['siteFaviconUrl', 'indexRenderedCards', 'scheduleProgressiveCardRender'].forEach((name) => {
+    assert.ok(app.includes(name), `${name} must remain`);
+  });
+  assert(!app.includes("$('#shotWorkers')"), 'writes to non-existent legacy progress DOM are gone');
+  assert(app.includes('screenshotFailedAt: Date.now()'), 'meta poster failures now record a retry timestamp');
+  console.log('✓ retired UI and capture entry points stay removed');
+}
+
+function testProgressiveRenderWithoutGridIsSafe() {
+  const { app, sandbox } = loadApp();
+  sandbox.document.querySelector = () => null;
+  sandbox.requestIdleCallback = (run) => { run(); return 1; };
+  assert.doesNotThrow(() => app.scheduleProgressiveCardRender([{ id: 'x' }], 0, app.mainRenderToken));
+  console.log('✓ progressive render exits cleanly when the grid is missing');
+}
+
+function testCanvasTextTruncationMarksEllipsis() {
+  const { sandbox } = loadApp();
+  const drawn = [];
+  const ctx = {
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillText: (text) => drawn.push(text)
+  };
+  sandbox.wrapCanvasTextCentered(ctx, 'alpha beta gamma delta epsilon zeta', 0, 0, 60, 10, 2);
+  assert.strictEqual(drawn.length, 2, 'the fallback title still draws exactly two lines');
+  assert.ok(drawn[1].endsWith('…'), 'a truncated fallback title ends with an ellipsis');
+  console.log('✓ truncated fallback titles show an ellipsis');
+}
+
+function testClampConcurrencyMatchesClampNumber() {
+  const { sandbox } = loadApp();
+  ['4', '0', '999', 'abc', '2.6', ''].forEach((value) => {
+    assert.strictEqual(sandbox.clampConcurrency(value), sandbox.clampNumber(value, 1, 8, 2),
+      `clampConcurrency(${value}) matches the shared numeric helper`);
+  });
+  console.log('✓ concurrency clamping reuses the shared numeric helper');
+}
+
+function testHomeInteractionGuardsAreWired() {
+  const app = require('./helpers/app-source').appSource();
+  assert(app.includes('this.pruneSelectionToVisible(list)'), 'the wall prunes invisible selections on every rebuild');
+  assert(!app.includes('const targets = ids.length ? ids : [...this.selectedIds];'),
+    'an external drop no longer falls back to the current selection');
+  assert(app.includes("types.includes('application/json')"), 'folder rows only accept bookmark drags');
+  assert(app.includes('event.detail > 1') && app.includes('clearTimeout(this.cardClickTimer)'),
+    'single and double clicks are separated');
+  assert(app.includes("!editing && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k'"),
+    'Ctrl+K does not steal focus from inputs');
+  assert(!app.includes("isSafeBookmarkUrl(b.url) ? b.url : '#'"), 'unsafe edit links are not left as a # anchor');
+  console.log('✓ homepage interaction guards are wired');
 }
 
 function testStaleSelectionIsPrunedAfterReload() {
@@ -121,8 +365,8 @@ function testStaleSelectionIsPrunedAfterReload() {
 
 function testAutomaticPosterBatchesStayBounded() {
   const { app } = loadApp();
-  assert.strictEqual(app.automaticPosterLimit(25, 300, 1000), 25);
-  assert.strictEqual(app.automaticPosterLimit(undefined, 300, 40), 40);
+  assert.strictEqual(app.automaticPosterLimit(25, 300, 1000), 24);
+  assert.strictEqual(app.automaticPosterLimit(undefined, 300, 40), 24);
   assert.strictEqual(app.automaticPosterLimit(25, 300, 0), 0);
   console.log('✓ automatic poster work respects configured batch limits');
 }
@@ -297,7 +541,21 @@ Promise.resolve()
   .then(testCachePruningKeepsIdAndUrlAliasesTogether)
   .then(testPartialMoveRemainsUndoable)
   .then(testFailedEditDoesNotCreateUndoEntry)
+  .then(testSaveEditRejectsUnsafeUrl)
+  .then(testEditConfidenceIsNumericOnly)
+  .then(testModalBackdropClosesOnce)
+  .then(testSafeLinkHelpersAreWired)
   .then(testShiftSelectionUsesVisibleRange)
+  .then(testShiftRangeSkipsNotYetRenderedCards)
+  .then(testSelectionIsPrunedToVisibleBookmarks)
+  .then(testSearchInputsAreNormalized)
+  .then(testUnsafeEditLinkIsDisabled)
+  .then(testHistoryClosesUnmanagedModals)
+  .then(testHomeInteractionGuardsAreWired)
+  .then(testLegacyUiStaysRemoved)
+  .then(testProgressiveRenderWithoutGridIsSafe)
+  .then(testCanvasTextTruncationMarksEllipsis)
+  .then(testClampConcurrencyMatchesClampNumber)
   .then(testStaleSelectionIsPrunedAfterReload)
   .then(testAutomaticPosterBatchesStayBounded)
   .then(testBookmarkChangeRefreshesAreDebounced)

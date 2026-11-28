@@ -1,59 +1,42 @@
 # 项目结构
 
-BookmarkWall 是一个 Manifest V3 浏览器扩展，没有构建步骤。仓库中的源码文件就是 Chrome / Edge 加载扩展时使用的文件。
+BookmarkWall 使用原生 HTML / CSS / JavaScript，没有构建或运行时依赖。
 
 ```text
-.
-├── .github/
-│   ├── ISSUE_TEMPLATE/          GitHub issue 模板
-│   ├── workflows/               Push / PR 自动验证
-│   └── pull_request_template.md
-├── assets/
-│   ├── icon*.png                manifest.json 声明的扩展图标
-│   ├── icon.svg                 图标源文件
-│   └── onboarding/              首次引导本地预览图
-├── docs/
-│   ├── README.md                文档索引
-│   ├── PROJECT_STRUCTURE.md     当前仓库结构说明
-│   ├── DEVELOPMENT.md           架构和实现说明
-│   ├── TESTING.md               自动测试与手动验收
-│   ├── RELEASE_CHECKLIST.md     发布打包清单
-│   └── screenshots/             README 和商店上架截图
-├── scripts/
-│   └── package-extension.ps1    生成 dist/bookmarkwall-<version>.zip
-├── src/
-│   ├── app.js                   主界面、设置、截图、AI、缓存和撤销逻辑
-│   ├── bookmark-utils.js        书签树、URL、AI payload 等纯工具函数
-│   ├── motion.js                视图转场协调器（View Transition / 共享海报）
-│   └── styles.css               扩展 UI 样式
-├── tests/                       Node.js 自动测试
-├── background.js                打开或聚焦扩展页面的 MV3 service worker
-├── index.html                   扩展应用外壳
-├── manifest.json                扩展清单和权限声明
-├── package.json                 验证与打包脚本
-├── README.md                    项目首页说明
-├── CONTRIBUTING.md              贡献指南
-├── SECURITY.md                  安全报告政策
-└── LICENSE
+index.html                 首页、四个设置分类、引导及操作对话框
+background.js              打开或聚焦扩展页的 MV3 service worker
+_locales/                  Chrome 扩展名称和描述的中英文资源
+src/
+  app.js                   页面状态、导航、书签操作、视口调度和功能入口
+  bookmarks.js             原生书签适配器及独立演示数据
+  bookmark-utils.js        书签树、URL、AI payload 等纯函数
+  settings.js              设置表单、预览、权限与保存
+  poster-store.js          IndexedDB 图片与索引、迁移、内存 URL 管理
+  styles.css               当前界面和响应式布局
+  motion.js / motion.css   视图转场与共享海报；尊重减少动态效果设置
+  features/
+    posters.js             按需加载的截图队列、补拍和海报处理
+    ai.js                  按需加载的 AI 请求、建议预览、应用与撤销
+scripts/
+  package-extension.ps1    按白名单生成可安装 ZIP
+  serve-preview.py         带正确模块 MIME 类型的本地预览服务器
+tests/
+  helpers/app-source.js    在 Node VM 中组合实际模块的测试加载器
+  *.test.js               原生书签、队列、撤销、迁移和视口调度测试
+assets/                    图标源文件及引导示例
+docs/                      使用、开发、隐私、发布文档和商店展示图
 ```
 
-## 文件职责
+## 文件边界
 
-- `index.html` 负责稳定 DOM ID、设置面板、弹窗和应用外壳结构。
-- `src/app.js` 负责运行时行为。项目没有 bundler，因此新增 helper 应保持局部、清晰、可测试。
-- `src/bookmark-utils.js` 负责可在浏览器和 Node 测试中复用的纯工具函数。
-- `src/motion.js` 负责视图转场：能力检测、可见卡片筛选、临时 `view-transition-name` 与清理，不参与书签读写。
-- `src/styles.css` 负责视觉布局和响应式行为。测试或文档引用的 class 名称应尽量保持稳定。
-- `background.js` 应保持很小，只负责打开或聚焦 BookmarkWall 主页面。
-- `.github/workflows/verify.yml` 负责在 push / pull request 时运行 `npm run verify`。
-- `scripts/package-extension.ps1` 负责生成发布 ZIP，不应把本地调试文件打入包内。
+- `app.js` 只在需要执行功能时导入本地 `features/posters.js` 或 `features/ai.js`。设置服务商不会下载 AI 执行模块。
+- 可选权限请求保留在用户点击调用链中，并发生在动态导入之前。
+- 书签和设置的小型适配模块使用普通本地脚本；图片库不包含任何远程代码。
+- 自动截图候选由卡片的实际滚动视口决定，`getVisibleBookmarks()` 专指当前筛选范围。
+- `poster-store.js` 对图片和元数据执行原子写入；不要在设置存储中重新序列化整个图片库。
 
-## 不应提交的文件
+## 发布边界
 
-- `dist/`
-- `.playwright-mcp/`
-- `Ref/`
-- `node_modules/`
-- 本地日志、ZIP、CRX、API Key、个人书签导出文件或包含隐私网址的截图
+发布 ZIP 包含清单、页面、后台脚本、`src/`、`_locales/`、16/32/128 像素图标、两张 WebP 引导示例和许可证。`assets/icon-source.png` 是扩展图标的高分辨率原稿，页面内的图标使用 `src/app.js` 中的 `iconSvg()`。
 
-发布 ZIP 通过仓库根目录执行 `npm run package` 生成。
+`dist/`、`output/`、Playwright 状态、日志、API Key、个人书签导出和包含隐私网址的截图不应提交。

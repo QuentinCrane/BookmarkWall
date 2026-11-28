@@ -1,167 +1,56 @@
 # 开发文档
 
-## 架构
+## 启动与验证
 
-```text
-index.html
-  ↓
-src/app.js
-  ├─ BookmarkAdapter：读写 Chrome/Edge 原生书签
-  ├─ Poster Engine：真实截图 / 网页封面 / 本地设计海报
-  ├─ AIService：OpenAI-Compatible / 本地模拟预整理
-  ├─ Drag & Batch：拖拽、多选、批量移动、撤销
-  └─ Settings：AI、截图、缓存和显示设置
-src/motion.js
-  └─ MotionCoordinator：View Transition 事务、可见卡片命名、共享海报与清理
-```
-
-## 视图连续性（motion.js）
-
-排序、卡片尺寸、海报比例、筛选和文件夹切换都会重建 `#grid`。`src/motion.js` 负责把重建前后的同一张海报连起来：
-
-- 只把 `bookmark.id` 当作身份，临时写入 `view-transition-name`，动画结束（无论成功、失败还是被打断）都清除。
-- 只给视口内、可见面积足够的卡片建立快照，默认最多 28 张，避免大书签库整页截图。
-- 页面根快照一帧切换：默认的整页交叉淡入会让未改动的侧栏、工具栏一起发白，观感像整页闪一下。
-- 已知会离场的卡片带 `leaving` 类，比共享卡片更早淡出，避免旧海报停留在新列表上。
-- 新增卡片保持不命名：实测在更新回调里补写 `view-transition-name` 会让同一次转场中其它分组的快照丢失。
-- `ViewTransition.ready` 拒绝或 `startViewTransition` 抛错时只降级动画，DOM 更新照常提交。
-- 事务进行中调用 `renderMain()` 会延后到 `finished`；渐进式渲染同样等动画结束再补卡片。
-- `prefers-reduced-motion: reduce`、页面隐藏或浏览器不支持该 API 时，直接同步更新。
-- 编辑弹窗通过 `[data-motion-poster]` 与卡片封面共享同一个名字，关闭时反向飞回。
-
-旧的 `.poster-grid.view-switching` stagger 动画在转场期间由 `html.bw-vt-running` 暂停，避免同一个 transform 被驱动两次。
-
-## 海报队列（自动截图）
-
-自动截图是一个带状态的后台队列，状态存在 `App.posterQueueState`：`idle` / `running` / `paused` / `stopped`。
-
-- **暂停**只停止领取新任务，已经开始的截图会跑完，进度不丢；**继续**从断点接着领任务。
-- **停止**会把 `settings.thumbnails.autoPaused` 置为 `true` 并持久化。这一步很关键：以前停掉后只要页面重渲染一次，`scheduleVisiblePosterGeneration()` 就会在 1.2 秒后重新开一轮，用户会觉得“停止按钮没反应”。重新打开设置里的自动生成开关、或点提示条上的“继续自动截图”才会解除。
-- **并发自适应**：起始并发取用户设置（低内存设备最多 2）；连续 2 次失败就把并发减 1，连续 5 次成功再加 1，上限是配置值，下限是 1。
-- **同域串行**：同一个 origin 同时只允许一个截图任务，避免并行worker互相拖慢、触发站点限流。
-- **重试**：网络/超时类错误自动重试 1 次（间隔 700ms 起）；`repair-ladder` 自身已有多级重试，不再叠加。
-- **剩余时间**：按已完成项的平均耗时估算，显示在进度面板的副标题里。
-- 队列结束仍会 `loadBookmarks()` + `render()` 一次，保证索引和引导条与最终缓存一致。
-
-## 性能约束（改动时请守住）
-
-- `renderMain()` 是整墙重建，只在换视图、排序、筛选、批量变更时调用。**单张海报完成不要触发整墙重建**，用 `queuePosterGridRefresh(bookmarkId)` → `patchCard()` 只替换那一张卡。
-- `pruneThumbnailCacheEntries()` / `thumbnailCacheStats()` 直接按字符串长度累计字节数（`thumbnailRecordBytes`，WeakMap 按记录缓存）。不要再用 `JSON.stringify` + `Blob` 逐组测体积：1000 条缓存下每次保存要 0.5 秒，而保存发生在每张截图之后。
-- 缓存写入是“首个定时器优先”的合并写入：队列运行时 8 秒一次，空闲时 900 毫秒一次，队列结束强制 flush 一次。
-- 海报 `<img>` 用 `loading="lazy"` + `decoding="async"`；卡片含 `content-visibility:auto`，离屏卡片不参与布局与绘制。
-- 图标 Data URI 按域名缓存（`localIconCache`），避免每次渲染为每张卡重复拼接 SVG。
-
-## 真实截图引擎
-
-### 1. 增强 CDP 模式
-
-默认策略：`debugger-cdp`。
-
-流程：
-
-```text
-chrome.tabs.create(about:blank, active:false)
-chrome.tabs.group / chrome.tabGroups.update(折叠的“BookmarkWall 截图工作区”)
-chrome.debugger.attach(tab)
-Page.enable / Network.enable
-Emulation.setDeviceMetricsOverride
-Page.navigate(bookmark.url)
-等待 load / network idle / timeout
-Runtime.evaluate(scrollTo(0,0))
-Page.captureScreenshot
-压缩 dataURL
-Posterizer 智能裁剪 / 去白边 / 白底增强
-保存缓存
-chrome.debugger.detach
-chrome.tabs.remove
-```
-
-CDP 模式会把扩展打开的临时标签页自动收进一个折叠的浏览器 Tab Group。Chrome / Edge 的完整“工作区”不是通用扩展 API，这里使用 Tab Group 达到隔离和减少标签栏干扰的效果。
-
-默认 CDP 模式失败后不会自动打开临时窗口，而是进入网页公开封面 / 本地海报降级流程，并在卡片上标记“截图失败”。这样可以优先保证批量生成过程足够安静。
-
-### 2. 临时窗口模式
-
-用户手动选择“兼容补拍”时使用，不作为默认 CDP 自动降级路径。
-
-```text
-chrome.windows.create(popup)
-chrome.tabs.update(url)
-等待 complete
-chrome.scripting.executeScript(scrollTo top)
-chrome.tabs.captureVisibleTab
-压缩缓存
-关闭窗口
-```
-
-### 3. 降级策略
-
-真实截图失败后依次尝试，并保留失败标记：
-
-1. `og:image`
-2. `twitter:image`
-3. 本地设计海报
-
-## 权限
-
-`debugger` 权限用于 CDP 截图，当前通过 `optional_permissions` 按需请求，不在安装时强制授予。
-`http://*/*` / `https://*/*` host 访问同样通过 `optional_host_permissions` 按需请求，只在用户生成真实海报或读取公开封面时使用。
-`tabGroups` 权限用于把 CDP 临时标签自动收进折叠的截图工作区，避免批量截图时在标签栏展开大量临时页面。`chrome.windows` 只在用户主动选择临时窗口补拍时使用。
-
-## 首次使用安全门
-
-首次打开时，`App.init()` 只读取本地设置和截图缓存，不立即读取浏览器书签树。未完成当前版本引导时会先渲染锁定态和 onboarding：
-
-```text
-读取设置 / 缓存
-  ↓
-显示新手引导
-  ↓
-用户可先导出 HTML / JSON 备份
-  ↓
-点击进入管理后读取 bookmarks
-  ↓
-勾选截图同意并点击生成后才访问网页并截图
-```
-
-这保证首次打开不会未经说明就扫描书签、访问网页或启动截图队列。
-
-## 测试
+源码可直接加载为 Chrome / Edge 的未打包扩展。`npm run preview` 以演示书签启动本地预览；`?noauto` 仅在当前预览页面禁止自动队列，不会修改用户保存的自动生成偏好。
 
 ```bash
 npm run verify
-```
-
-CI 在 GitHub Actions 中运行同一个命令。打包发布前再运行：
-
-```powershell
+npm run preview
 npm run package
 ```
 
-## v0.6.0 Posterizer 管线
+## 模块边界
 
-真实截图不再直接塞进卡片，而是先进入 Posterizer：
+`bookmarks.js` 适配原生书签；`app.js` 管理页面、整理操作和视口任务；`settings.js` 管理配置；`poster-store.js` 管理本机图片。截图和 AI 的执行代码分别通过动态导入 `features/posters.js`、`features/ai.js` 安装到应用实例，依赖由 `featureContext()` 显式提供。
 
-```text
-原始首屏截图
-  ↓
-检测内容区域 / 去白边
-  ↓
-按 16:9 裁剪
-  ↓
-白底网页增强：模糊背景 + 清晰主体叠层
-  ↓
-压缩为本地 JPEG 海报缓存
-```
+只浏览、搜索、调整显示或配置服务商时不加载截图和 AI 执行模块。新增功能继续使用原生代码，避免引入构建链或远程运行时。
 
-并发截图由 `generateScreenshotPosters()` 内部 Worker Pool 管理：
+## 海报调度
 
-```text
-截图队列
-  ├─ Worker 1：CDP / fallback
-  ├─ Worker 2：CDP / fallback
-  ├─ Worker 3：可选
-  └─ Worker N：可选，受设置页 1-63 限制
-```
+- `getVisibleBookmarks()` 返回当前文件夹及筛选条件对应的书签范围，用于搜索、排序和用户主动的全范围操作。
+- `getViewportBookmarks()` 按卡片行的位置查找视口起点，只测量屏幕内及下一屏附近的卡片。自动生成每批最多 24 项，默认同时处理 2 个网页，标准预设为 4，精确并发上限为 8。
+- 滚动和窗口大小变化合并调度；页面隐藏、自动开关关闭、图片显示关闭、暂停或停止时不会领取新的自动截图任务。
+- 队列执行时再次检查候选是否仍在附近。已经开始的网页完成后再释放资源。
+- 同 origin 串行，其他站点可以先填补空闲并发槽。网络瞬时错误重试一次，连续失败降低并发，连续成功恢复到配置上限。
+- 暂停保留当前批次；停止关闭已追踪的截图页面，并保存 `autoPaused`。重新打开页面仍可从紧凑进度条继续。
+- 缺少或撤销截图权限后停止自动重试。重新授权由用户主动触发。
+- 手动生成前可选择当前屏幕、指定文件夹及其子文件夹、已选书签或当前列表的全部筛选结果。界面会显示本次要处理的书签数量，手动批次不受 24 项自动批次上限限制。
 
-默认并发为 4，设置页和首次引导均支持 1-63 的滑块与数字输入。高并发会提升速度，但会占用更多网络、CPU、内存和标签页资源，因此默认值保持保守。
+## 图片存储与迁移
+
+数据库 `bookmarkwall-posters` 使用三个 object store：`metadata` 保存不带图片字节的索引，`images` 保存按规范化 URL 去重的 Blob，`state` 保存迁移标记。
+
+启动只加载元数据，视口附近的卡片按需读取 Blob 并生成对象 URL，同一个键的并发读取会合并。通常保留至多 48 张图片，视口附近需要的图片会优先保留。淘汰时移除离屏卡片的图片引用，滚回后可以从磁盘恢复。图片和元数据在同一事务中提交，失败的替换保留原图。
+
+首次升级在后台读取旧 `chrome.storage.local` 缓存，兼容原始和图片去重两种格式。按 URL 去重迁移，跳过已经保存的更新版本；所有图片提交、迁移标记写入后才删除旧副本。部分失败保留旧数据并在下次启动重试。IndexedDB 不可用时保留旧存储兼容路径。
+
+清理缓存同时删除对应的图片和元数据。全部清除后暂停自动生成，避免立刻重新下载。缓存统计按独立图片计数，不按书签 ID / URL 别名重复计算。
+
+缺少缓存时，`renderLocalCover()` 用 HTML 和 CSS 展示站点缩写、标题与本地配色。截图或公开封面不可用时，按需加载的截图模块可以调用 `createDesignedFallbackPoster()` 生成 Canvas 封面。`inspectPosterImageQuality()` 会拦截过于空白或呈条状的截图。
+
+## 截图和权限
+
+默认截图模式在同一个临时窗口中复用各 worker 的标签页。网页可并行导航，取帧前会自动激活对应标签页，让依赖可见状态的页面继续加载。浏览器限制可见标签页截图的调用频率，队列按实际取帧间隔限速。临时窗口被遮挡且浏览器有焦点时，可以短暂显示该窗口，取帧后恢复原窗口。截图会经过裁剪和质量检测，失败时可使用公开封面或本地海报并保留失败标记。
+
+「网页海报」设置的「截图时机」按秒显示并以毫秒保存。网页加载超时从标签页获得截图时段起算，默认 18 秒。标签页报告加载完成后执行可选延时，默认 0 秒。延时结束后，可见图片与字体共享默认 1.8 秒的等待上限，资源就绪即可继续取帧。各次截图和兼容补拍使用同一组设置。停止任务或关闭截图标签页会中断等待。
+
+网页访问权限由用户授予。`requestScreenshotPermissionsFromUser()` 在发起按钮的点击链中直接调用，发生在 `await import()` 之前。自动任务只检查已有权限。AI 确认按钮同样先请求服务商及可选正文访问权限，再发送数据。
+
+## 页面更新和交互
+
+- 卡片完成只调用 `patchCard()`，批次结束不重建整个墙，保留滚动位置和选择。
+- 第一批渲染 72 张卡片，其余使用空闲时间分批追加，页面在后台时暂停追加。图片使用延迟加载和异步解码，离屏卡片使用 `content-visibility` 减少内部渲染。
+- 浏览时点击或 Enter 打开网页；卡片更多菜单编辑。整理时点击卡片选择，支持 Shift 区间、多选移动和 Ctrl+Z 撤销。
+- `motion.js` 按稳定书签 ID 临时命名视口内的共享海报。`ready` / `finished` 失败、超时和快速切换都会清理事务；渐进渲染等转场结束后继续。减少动态效果时直接更新。
+- 备份、可持久化撤销、URL 校验、设置导出脱敏与对话框焦点管理继续保留。

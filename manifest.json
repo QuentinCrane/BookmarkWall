@@ -1,8 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "书签海报墙",
-  "version": "0.7.10",
-  "description": "像整理海报墙一样整理 Chrome / Edge 原生书签，支持并发真实网页截图与海报化处理。",
+  "default_locale": "zh_CN",
+  "name": "__MSG_extName__",
+  "version": "0.8.0",
+  "description": "__MSG_extDescription__",
+  "minimum_chrome_version": "120",
   "icons": {
     "16": "assets/icon16.png",
     "32": "assets/icon32.png",
@@ -13,15 +15,10 @@
     "storage",
     "tabs",
     "tabGroups",
-    "activeTab",
-    "scripting",
-    "unlimitedStorage"
-  ],
-  "optional_permissions": [
-    "debugger"
+    "scripting"
   ],
   "action": {
-    "default_title": "打开书签海报墙",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "assets/icon16.png",
       "32": "assets/icon32.png",
@@ -32,12 +29,10 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "offline_enabled": true,
   "optional_host_permissions": [
-    "http://*/*",
-    "https://*/*"
+    "<all_urls>"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: blob: https: http: chrome-extension:; connect-src 'self' https: http:;"
+    "extension_pages": "script-src 'self'; object-src 'none'; img-src 'self' data: blob: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*;"
   }
 }

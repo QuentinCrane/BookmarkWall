@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "BookmarkWall",
+    "description": "Extension name shown in the extensions page."
+  },
+  "extDescription": {
+    "message": "Organize Chrome/Edge bookmarks as a visual poster wall, with optional real page screenshots and local backups.",
+    "description": "Short extension description, max 132 characters."
+  },
+  "actionTitle": {
+    "message": "Open BookmarkWall",
+    "description": "Tooltip for the toolbar action button."
+  }
+}

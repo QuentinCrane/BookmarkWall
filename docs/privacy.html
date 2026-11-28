@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>书签海报墙 BookmarkWall · 隐私政策</title>
+  <style>
+    :root { color-scheme: light; }
+    body { margin: 0; background: #f5f7fb; color: #1b2433; font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    main { max-width: 860px; margin: 0 auto; padding: 48px 24px 72px; }
+    header { border-bottom: 1px solid #dfe5ef; padding-bottom: 24px; margin-bottom: 32px; }
+    h1 { font-size: 30px; margin: 0 0 8px; letter-spacing: .5px; }
+    .meta { color: #5b677c; font-size: 14px; margin: 0; }
+    h2 { font-size: 19px; margin: 36px 0 12px; padding-left: 12px; border-left: 4px solid #245edb; }
+    p, li { margin: 8px 0; }
+    ul { padding-left: 22px; }
+    code { background: #e9eef8; border-radius: 4px; padding: 1px 5px; font-size: 14px; }
+    .box { background: #fff; border: 1px solid #dfe5ef; border-radius: 12px; padding: 20px 24px; }
+    .notice { background: #eef3ff; border: 1px solid #c9d8ff; border-radius: 10px; padding: 14px 18px; margin-top: 24px; }
+    .en { color: #3f4a5d; font-size: 14px; }
+    footer { margin-top: 44px; padding-top: 20px; border-top: 1px solid #dfe5ef; color: #5b677c; font-size: 14px; }
+    a { color: #245edb; }
+  </style>
+</head>
+<body>
+<main class="box">
+  <header>
+    <h1>书签海报墙（BookmarkWall）隐私政策</h1>
+    <p class="meta">生效日期：2026-11-13 · 适用版本：0.7.10 及之后版本 · <a href="https://github.com/QuentinCrane/BookmarkWall">项目仓库</a></p>
+  </header>
+
+  <p>开发者联系方式：<code>[请替换为可接收用户询问的支持邮箱，提交商店前必须替换]</code>。本政策说明扩展如何收集、使用、共享与保存数据。</p>
+
+  <h2>1. 单一用途</h2>
+  <p>本扩展只有一个用途：<strong>把用户已有的浏览器原生书签以可视化海报墙的形式展示、检索、备份与整理</strong>。真实网页截图与 AI 整理建议都是用户主动开启、为该用途服务的可选增强功能。扩展不包含广告、分析 SDK、遥测、账号体系或开发者服务器，不会把数据用于广告投放、用户画像、模型训练或转售。</p>
+
+  <h2>2. 本机处理与保存的数据</h2>
+  <p>以下数据全部保存在用户本机浏览器扩展存储中，不会自动上传：</p>
+  <ul>
+    <li>书签数据：标题、URL、域名、文件夹结构、添加时间、顺序。</li>
+    <li>海报图片：网页截图与公开网页封面，以 Blob 存于扩展自身的 IndexedDB。</li>
+    <li>公开网页内容：<code>og:image</code>、meta description、最多 4000 字符的正文摘要（仅在对应开关开启且用户触发时抓取）。</li>
+    <li>设置：显示偏好、截图参数、AI 服务商模板、Base URL、模型名、用户自行填写的 API Key（明文存于 <code>chrome.storage.local</code>，仅本机可读）。</li>
+    <li>AI 建议与撤销记录：建议文本、置信度，以及整理操作前的书签快照。</li>
+  </ul>
+
+  <h2>3. 会向第三方发送的数据（全部可选、用户主动触发）</h2>
+  <p>扩展没有开发者服务器，任何对外传输都只在用户明确开启对应功能后发生：</p>
+  <ul>
+    <li><strong>书签所对应的网站本身</strong>：生成海报或读取公开封面时会访问该书签 URL（等效于一次普通页面访问）。AI 页面上下文抓取使用 <code>credentials: 'omit'</code>，不附带 Cookie 或登录态；关闭网页访问授权后不会发生访问。</li>
+    <li><strong>Google 网站图标服务</strong>（<code>www.google.com/s2/favicons</code>）：仅当开启「联网获取网站图标」（默认关闭）时发送书签域名，不含路径、查询参数或标题。</li>
+    <li><strong>用户自行配置的 AI 服务商</strong>（DeepSeek、OpenAI 兼容端点、通义千问、OpenRouter 或自定义 HTTPS 端点）：仅在用户主动点击「AI 预整理」后发送书签标题、域名、URL 路径、当前文件夹、已有文件夹列表；另行开启「附加网页描述」「附加网页正文摘要」时还会发送相应公开网页内容。请求头包含用户自己填写的 API Key，仅用于该服务商鉴权。Base URL 强制 HTTPS，仅 localhost / 127.0.0.1 允许 HTTP。开发者不控制、不接收、不记录这些端点，也无法读取用户 API Key。</li>
+    <li><strong>书签备份导出</strong>：HTML / JSON 备份完全在本机生成下载文件，不上传。</li>
+  </ul>
+  <p>扩展页的内容安全策略只允许 HTTPS 外连（本机 <code>localhost</code> / <code>127.0.0.1</code> 调试例外），因此纯 HTTP 书签不会通过 <code>fetch</code> 抓取公开封面或网页正文；这类书签仍可通过临时截图窗口生成海报，或显示本地封面。</p>
+  <p><strong>不会发送</strong>：浏览历史、访问次数、Cookie 或登录凭据、页面截图、完整书签库、其他标签页信息，以及任何用于广告或分析的数据。</p>
+
+  <h2>4. 权限与数据范围</h2>
+  <ul>
+    <li><code>bookmarks</code>：读取与整理原生书签（核心用途）。</li>
+    <li><code>storage</code>：保存本机设置、AI 建议与撤销记录；海报图片另存于 IndexedDB。</li>
+    <li><code>tabs</code>：创建/切换临时截图标签页、切回扩展页。查找扩展自身页面优先使用 <code>chrome.runtime.getContexts()</code>，兼容性回退才查询标签页 URL。</li>
+    <li><code>tabGroups</code>：把临时截图标签页收进折叠的「BookmarkWall 截图工作区」。</li>
+    <li><code>scripting</code>：截图前把页面滚动到顶部。</li>
+    <li><code>optional_host_permissions</code>（<code>&lt;all_urls&gt;</code>）：仅作为运行时发现书签域名与调用 <code>tabs.captureVisibleTab()</code> 截图所需的权限声明，安装时不授予。用户点击授权时 Chrome 会显示"读取和更改您在所有网站上的数据"提示——书签域名在运行时才能确定且浏览器截图接口要求 <code>&lt;all_urls&gt;</code>。可拒绝或随时在 <code>chrome://extensions</code> 撤回；拒绝后扩展仍可用，只显示本地封面。</li>
+    <li>未申请 <code>debugger</code>、<code>activeTab</code>、<code>unlimitedStorage</code>、<code>history</code> 等权限。</li>
+  </ul>
+
+  <h2>5. 用户控制与数据删除</h2>
+  <ul>
+    <li>首次打开先显示引导页，确认前不读取书签、不截图、不整理。</li>
+    <li>截图、联网图标、AI 预整理、附加网页描述/正文摘要均为独立开关，默认关闭或按需授权。</li>
+    <li>AI 结果只作为建议保存，须逐条或批量确认后才会修改书签；所有整理操作可撤销，并在整理前提醒导出备份。</li>
+    <li>可在「设置 → 数据」清除海报缓存与 AI 建议、导出设置（默认脱敏 API Key）、导出全部书签备份。</li>
+    <li>卸载扩展后，浏览器会一并删除其扩展存储与 IndexedDB 数据。</li>
+  </ul>
+
+  <h2>6. 数据使用限制（Limited Use）</h2>
+  <p>本扩展仅将用户数据用于第 1 节披露的单一用途及其运行所需用途，不用于其他目的，不出售、不共享给数据经纪商或广告平台，不允许人工阅读用户数据（除非用户明确请求协助、为安全调查或法律要求所必需）。扩展遵守 Chrome Web Store User Data Policy 的 Limited Use 要求。</p>
+  <p class="en">The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.</p>
+
+  <h2>7. 政策变更</h2>
+  <p>若数据收集或共享实践发生变化，会在发布新版本前更新本政策，并通过商店商品页面的更新说明告知用户；涉及新增数据收集时会在扩展界面内再次明确提示，不会静默启用。</p>
+
+  <div class="notice">本页是 <code>docs/PRIVACY.md</code> 的可托管版本。部署到可公开访问的 HTTPS 地址后，把该地址填入 Chrome Web Store 后台的 Privacy policy 字段。</div>
+
+  <footer>书签海报墙 BookmarkWall · MIT License · <a href="https://github.com/QuentinCrane/BookmarkWall/blob/main/docs/PRIVACY.md">查看 Markdown 版本</a></footer>
+</main>
+</body>
+</html>

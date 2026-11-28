@@ -31,7 +31,7 @@ function loadApp(extra = {}) {
     ...extra
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(fs.readFileSync('src/app.js', 'utf8'), sandbox, { filename: 'src/app.js' });
+  vm.runInNewContext(require('./helpers/app-source').appSource(), sandbox, { filename: 'src/app.js' });
   return { app: sandbox.window.App, sandbox };
 }
 
@@ -133,7 +133,79 @@ function testQueueStateHelpers() {
   ok(app.posterEtaText() === '' || /剩约/.test(app.posterEtaText()), 'eta is safe to read while paused');
 }
 
-function main() {
+function testSettingsSummariesOnlyReadVisiblePanel() {
+  const { app, sandbox } = loadApp();
+  const modalClasses = new Set();
+  const elements = {
+    '#settingsModal': { classList: { contains: (name) => modalClasses.has(name) } },
+    '#captureLastResult': {},
+    '#generateVisiblePostersBtn': {},
+    '#failedPosterCount': {},
+    '#repairFailedPostersBtn': {},
+    '#thumbnailCacheSummary': {},
+    '#pruneThumbnailCacheBtn': {}
+  };
+  sandbox.document.querySelector = (selector) => elements[selector] ?? null;
+  const reads = [];
+  app.getFailedPosterBookmarks = () => { reads.push('failed'); return [{}]; };
+  app.thumbnailCacheStats = () => { reads.push('cache'); return { entries: 4, records: 2, bytes: 2048 }; };
+
+  app.activeSettingsTab = 'thumbnail';
+  app.renderSettingsSummaries();
+  modalClasses.add('show');
+  app.activeSettingsTab = 'appearance';
+  app.renderSettingsSummaries();
+  app.activeSettingsTab = 'ai';
+  app.renderSettingsSummaries();
+  assert.deepStrictEqual(reads, []);
+
+  app.activeSettingsTab = 'thumbnail';
+  app.renderSettingsSummaries();
+  assert.strictEqual(elements['#failedPosterCount'].textContent, '1 个失败');
+  app.activeSettingsTab = 'data';
+  app.renderSettingsSummaries();
+  assert.match(elements['#thumbnailCacheSummary'].textContent, /^2 项/);
+  modalClasses.add('closing');
+  app.renderSettingsSummaries();
+  assert.deepStrictEqual(reads, ['failed', 'cache']);
+  console.log('✓ settings read failed posters and cache totals only in their visible panels');
+}
+
+async function testStopSurvivesSettingsSave() {
+  const { app, sandbox } = loadApp();
+  sandbox.document.querySelector = () => ({
+    checked: true,
+    value: '4',
+    style: {},
+    textContent: '',
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute() {},
+    addEventListener() {}
+  });
+  app.settings.thumbnails.autoGenerate = true;
+  app.settings.thumbnails.autoPaused = true;
+  app.posterQueueState = 'stopped';
+  let wallRenders = 0;
+  app.saveSettings = async () => {};
+  app.render = () => { wallRenders += 1; };
+  app.renderSettingsSummaries = () => {};
+  app.syncToolbarSelects = () => {};
+  app.showToast = () => {};
+
+  await app.collectAndSaveSettings({ silent: true });
+  ok(app.settings.thumbnails.autoPaused === true, 'saving unrelated settings keeps a stopped queue stopped');
+  ok(app.posterQueueState === 'stopped', 'saving settings does not reset the stopped state');
+
+  // Switching the auto-generate toggle OFF -> ON is still an explicit resume.
+  app.settings.thumbnails.autoGenerate = false;
+  const previousWallRenders = wallRenders;
+  await app.collectAndSaveSettings({ silent: true });
+  ok(app.settings.thumbnails.autoPaused === false && app.posterQueueState === 'idle',
+    'turning auto generate back on explicitly resumes the queue');
+  ok(wallRenders === previousWallRenders, 'saving queue-only settings preserves the existing bookmark wall');
+}
+
+async function main() {
   testEtaFormatting();
   testEtaFromProgress();
   testAdaptiveConcurrency();
@@ -141,11 +213,22 @@ function main() {
   testTransientClassification();
   testCacheAccounting();
   testQueueStateHelpers();
-  const app = fs.readFileSync('src/app.js', 'utf8');
+  testSettingsSummariesOnlyReadVisiblePanel();
+  const app = require('./helpers/app-source').appSource();
   ok(app.includes("posterQueueState === 'paused'") && app.includes('pausePosterGeneration'), 'the queue loop honours a paused state');
   ok(app.includes('autoPaused') && app.includes('resumeAutoPosters'), 'a stopped queue stays stopped until the user resumes it');
   ok(app.includes('queuePosterGridRefresh(bookmark.id'), 'poster completion patches a single card instead of rebuilding the wall');
+  ok(!app.includes('if (this.settings.thumbnails.autoGenerate) this.settings.thumbnails.autoPaused = false;'),
+    'settings save no longer unconditionally clears a stop');
+  ok(/scheduleVisiblePosterGeneration\(\)[\s\S]{0,300}stopped/.test(app), 'automatic generation honours the stopped state');
+  ok(app.includes('recordPosterOutcome(succeeded)') && app.includes('succeeded = true'),
+    'OG fallback success counts as a successful outcome');
+  ok(app.includes('isSafeBookmarkUrl') && app.includes('safeOpenUrl'), 'bookmark links only open http(s) URLs');
+  await testStopSurvivesSettingsSave();
   console.log('Poster queue tests passed.');
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

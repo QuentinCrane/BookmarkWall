@@ -1,0 +1,64 @@
+html.bw-vt-running .poster-card{
+  animation:none!important;
+}
+
+/* The guide is re-created on every render and would be captured mid-entrance,
+   leaving a half-transparent banner in every snapshot. */
+html.bw-vt-running .thumbnail-guide,
+html.bw-vt-running .poster-progress-hud{
+  animation:none!important;
+  opacity:1;
+}
+
+::view-transition-group(*){
+  animation-duration:340ms;
+  animation-timing-function:cubic-bezier(.25,.8,.3,1);
+}
+
+::view-transition-old(*){
+  animation:bw-vt-handover-out 150ms linear both;
+}
+
+/* A card that is about to disappear has nothing to hand over to, so it leaves
+   before the new wall settles instead of lingering on top of it. */
+::view-transition-old(*.leaving){
+  animation:bw-vt-handover-out 110ms linear both;
+}
+
+::view-transition-new(*){
+  animation:bw-vt-handover-in 180ms cubic-bezier(.16,1,.3,1) both;
+}
+
+::view-transition-old(root){
+  animation:none;
+  opacity:0;
+  mix-blend-mode:normal;
+}
+
+::view-transition-new(root){
+  animation:none;
+  opacity:1;
+  mix-blend-mode:normal;
+}
+
+/* Keep the poster silhouette and its elevation while it travels. */
+::view-transition-image-pair(*.poster){
+  overflow:clip;
+  border-radius:var(--poster-radius);
+  box-shadow:var(--shadow-card);
+}
+
+@keyframes bw-vt-handover-out{
+  from{opacity:1}
+  to{opacity:0}
+}
+
+@keyframes bw-vt-handover-in{
+  from{opacity:0}
+  to{opacity:1}
+}
+
+@keyframes m-in{from{opacity:0}to{opacity:1}}
+@keyframes m-out{from{opacity:1}to{opacity:0}}
+@keyframes bw-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.42;transform:scale(.82)}}
+@keyframes bw-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
