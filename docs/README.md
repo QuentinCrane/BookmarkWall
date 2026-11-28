@@ -1,6 +1,6 @@
 # 文档索引
 
-这里集中放置 BookmarkWall 的产品、工程、隐私、发布和商店上架相关文档。
+安装步骤、功能介绍和界面截图见[项目首页](../README.md)。
 
 ## 使用与开发
 
@@ -20,4 +20,5 @@
 
 ## 图片资源
 
-README 和商店共用 [当前版本的截图与宣传图](store/)。
+- [README 宣传横幅](media/bookmarkwall-banner.webp)
+- [界面截图与商店图片素材](store/) · [上架素材规格](STORE_LISTING.md#商店图片素材)

@@ -24,7 +24,9 @@ tests/
   helpers/app-source.js    在 Node VM 中组合实际模块的测试加载器
   *.test.js               原生书签、队列、撤销、迁移和视口调度测试
 assets/                    图标源文件及引导示例
-docs/                      使用、开发、隐私、发布文档和商店展示图
+docs/                      使用、开发、隐私和发布文档
+  media/                   README 宣传横幅
+  store/                   界面截图和商店图片素材
 ```
 
 ## 文件边界

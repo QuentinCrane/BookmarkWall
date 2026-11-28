@@ -2,13 +2,19 @@
 
 ## 启动与验证
 
-源码可直接加载为 Chrome / Edge 的未打包扩展。`npm run preview` 以演示书签启动本地预览；`?noauto` 仅在当前预览页面禁止自动队列，不会修改用户保存的自动生成偏好。
+在 Chrome 或 Edge 加载含 `manifest.json` 的源码目录即可调试。CI 使用 Node.js 20。`npm run verify` 依次运行 `npm run check` 和 `npm test`。
 
 ```bash
 npm run verify
-npm run preview
-npm run package
 ```
+
+本地预览需要命令行可用的 Python 3。启动后访问 `http://127.0.0.1:8769/?noauto`，页面会加载演示书签。`?noauto` 禁用当前预览页面的自动队列。
+
+```bash
+npm run preview
+```
+
+打包命令使用 Windows PowerShell。ZIP 包的文件清单见[发布检查清单](RELEASE_CHECKLIST.md#3-打包)。
 
 ## 模块边界
 

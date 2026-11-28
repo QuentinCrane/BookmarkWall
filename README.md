@@ -1,152 +1,82 @@
-# BookmarkWall / 书签海报墙
+# BookmarkWall · 书签海报墙
 
-BookmarkWall 是一个 Manifest V3 浏览器扩展，用海报墙的方式整理 Chrome / Edge 原生书签。它会把书签展示成可搜索、可筛选、可移动的卡片，并在用户明确同意后为网页生成真实截图海报。
+![BookmarkWall 宣传图，把书签变成海报墙](docs/media/bookmarkwall-banner.webp)
 
-> English summary: BookmarkWall is a local-first Chrome/Edge bookmark organizer that turns native bookmarks into a searchable poster wall with optional real webpage screenshots and optional OpenAI-compatible AI suggestions.
+BookmarkWall 是一款本地优先的 Chrome 和 Edge 扩展，用可搜索的海报卡片展示浏览器原生书签。你可以按标题、域名或文件夹找回收藏，授权后用真实网页截图辨认书签。
 
-## 特性
+[安装](#安装) · [开始使用](#开始使用) · [界面截图](#界面截图) · [开发](#开发)
 
-- 原生书签管理：读取浏览器书签树，支持搜索、排序、文件夹筛选、最近添加、未分类和重复书签检测
-- 轻量首页：一个搜索框，排序、显示和整理菜单；点击卡片直接打开网页，进入整理后批量选择
-- 海报墙视图：横向或竖向海报，优先展示本机缓存，授权后仅为屏幕内及下一屏生成截图
-- 整理操作：多选、拖拽移动、编辑标题/URL、删除、撤销和批量移动
-- 安全备份提供首次引导中的 HTML 导出，以及数据与备份设置中的 HTML / JSON 导出。
-- 截图可按当前屏幕、指定文件夹、已选书签或当前列表生成。网页海报设置可分别调整加载超时、加载后延时以及图片和字体的等待上限。
-- 按需队列：默认同时处理 2 个网页，提供低占用 / 标准预设，高级参数支持 1–8 并发；单一进度条支持暂停和停止
-- 可选 AI：支持 OpenAI-Compatible API，默认关闭，建议必须预览确认后才会应用
-- 本地优先：图片以 Blob 存入 IndexedDB，设置和 AI 建议保存在扩展存储；旧海报缓存自动迁移，设置导出默认脱敏 API Key
-- 合规说明：权限用途与数据处理见 [隐私政策](docs/PRIVACY.md)（[可托管 HTML](docs/privacy.html)），商店上架材料见 [STORE_LISTING.md](docs/STORE_LISTING.md)
-- 无构建依赖：原生 HTML / CSS / JavaScript，无前端框架和远程运行时依赖
+> BookmarkWall is a local-first Chrome and Edge extension for searching, backing up and organizing native bookmarks in a visual gallery, with optional webpage screenshots and AI suggestions.
 
-## 截图
+## 核心功能
 
-| 首次引导 | 海报墙主页 |
-| --- | --- |
-| ![首次引导](docs/store/screenshot-onboarding.png) | ![海报墙主页](docs/store/screenshot-dashboard.png) |
-
-| 设置页 | AI 预整理 |
-| --- | --- |
-| ![设置页](docs/store/screenshot-settings.png) | ![AI 预整理](docs/store/screenshot-ai.png) |
+- 按文件夹浏览书签，筛出最近添加、未分类和重复书签。
+- 使用横向或竖向海报浏览收藏并调整卡片大小。扩展优先显示本机缓存，缺少海报时显示本地封面。
+- 拖拽书签归类，批量移动或删除书签。可以编辑单条书签的标题和 URL，也可以撤销上一步。
+- 导出全部书签为 HTML 或 JSON。浏览器的书签管理器可以重新导入 HTML 备份。
+- 按需生成网页海报，从同一个进度条暂停、继续或停止任务。
+- 可选 AI 预整理支持本地模拟和 OpenAI 兼容服务。结果可按置信度筛选，经确认后才会移动书签、优化标题或创建文件夹。
 
 ## 安装
 
-### 从源码加载
+当前源码版本为 **v0.8.0**，适用于桌面版 Chrome 和 Edge。扩展清单要求 Chrome 120 或更高版本。
 
-1. 下载或克隆本仓库
-2. 打开 `chrome://extensions/` 或 `edge://extensions/`
-3. 开启“开发者模式”
-4. 点击“加载已解压的扩展程序”
-5. 选择项目根目录
-6. 点击扩展图标打开 BookmarkWall
+1. 将仓库克隆到本机，或解压下载的源码 ZIP 或扩展发布 ZIP。
+2. 在地址栏打开 `chrome://extensions/` 或 `edge://extensions/`，开启「开发者模式」。
+3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
+4. 点击浏览器工具栏中的 BookmarkWall 扩展图标。
 
-首次进入时，扩展会先显示引导页。选择“只浏览书签”后才读取书签树；勾选授权并点击“开启按需海报”后，才会访问屏幕附近的书签网页。设置分为「外观与布局」「网页海报」「AI 整理」和「数据与备份」。可直接搜索设置项，调整布局时先看示例，点击「保存设置」后应用到书签墙。整理菜单也能直接打开 AI 配置。
+## 开始使用
 
-### 从 ZIP 加载
+1. **从首次引导进入。** 选择「只浏览书签」即可开始搜索和整理，也可以先用「导出 HTML 备份」备份原生书签。想使用真实截图时，勾选访问网页说明，点击「开启按需海报」并在浏览器提示中授权。
+2. **选择截图范围。** 空闲时点击顶部的「生成海报」，可选择当前屏幕、指定文件夹及其子文件夹、已选书签或当前列表。自动生成只处理当前屏幕及下一屏的缺失海报。并发和截图时机可在「设置 → 网页海报」中调整。
+3. **整理书签。** 点击卡片直接打开网页，从卡片的更多菜单编辑书签。通过「整理 → 选择书签」进入多选模式，再执行批量移动或删除。
+4. **预览 AI 建议。** 在「设置 → AI 整理」中启用并配置服务，再从「整理 → AI 预整理」查看待发送字段并开始处理。预览结果后可逐条应用、应用所选建议或应用高置信度建议。
 
-如果你已经有发布包，可以在扩展管理页选择解压后的 ZIP 内容目录。可安装包应至少包含：
+侧栏「帮助」提供截图、书签整理和备份恢复的操作入口。需要重新授权时，打开「设置 → 网页海报 → 网页访问权限」。[首次引导与截图授权说明](docs/ONBOARDING_AND_CONSENT.md)
 
-```text
-manifest.json
-index.html
-background.js
-src/
-assets/     # 运行时图标与引导示例
-LICENSE
-```
+## 界面截图
+
+| 海报墙主页 | 首次引导 |
+| --- | --- |
+| ![书签海报墙主页与文件夹导航](docs/store/screenshot-dashboard.png) | ![首次引导中的备份与截图授权](docs/store/screenshot-onboarding.png) |
+
+| 设置页 | AI 预整理 |
+| --- | --- |
+| ![设置分类与卡片布局预览](docs/store/screenshot-settings.png) | ![AI 整理建议和置信度](docs/store/screenshot-ai.png) |
+
+## 隐私与权限
+
+- 原生书签由浏览器保存。海报缓存存于本机 IndexedDB，设置和 AI 建议存于本机扩展存储。「数据与备份」可以清除缓存和建议，导出的设置默认省略 API Key。
+- 截图功能在用户授予网页访问权限后访问书签网页。联网获取网站图标默认关闭，启用后会向 Google 网站图标服务发送书签域名。
+- AI 预整理默认关闭。确认使用远程 AI 服务时，扩展会向配置的服务商发送本次范围内的书签字段与已有文件夹列表。公开网页描述和正文摘要分别由单独的开关控制。
+
+[隐私政策与逐项权限说明](docs/PRIVACY.md) · [可托管的隐私页](docs/privacy.html)
 
 ## 开发
 
-项目不需要构建步骤。修改文件后，在扩展管理页点击刷新即可重新加载。
+项目使用原生 HTML、CSS 和 JavaScript，可以直接加载源码。修改后在扩展管理页刷新扩展即可。CI 使用 Node.js 20 运行语法检查和测试。
 
 ```bash
 npm run verify
 ```
 
-只预览界面（演示书签，不读取浏览器个人数据）：
+已安装 Python 3 时，可启动本地预览，然后访问 `http://127.0.0.1:8769/?noauto` 查看演示书签。
 
 ```bash
 npm run preview
 ```
 
-打开 `http://127.0.0.1:8769/?noauto`。预览服务器为本地模块设置正确的 MIME 类型，避免 Windows 默认 HTTP 服务把 JavaScript 识别成纯文本。
-
-脚本说明：
-
-- `npm run check`：检查主要 JavaScript 文件语法
-- `npm test`：运行工具函数、Manifest 和 UI 配置相关测试
-- `npm run verify`：依次运行语法检查和全部测试，GitHub Actions 也使用这个命令
-- `npm run package`：生成本地发布 ZIP 到 `dist/`
-
-目录结构：
-
-```text
-.github/    GitHub issue / PR 模板和 CI workflow
-assets/     扩展图标和首次引导预览图
-docs/       文档索引、结构、开发、测试、隐私、发布和上架材料
-scripts/    本地维护脚本，例如发布 ZIP 打包
-src/        主应用逻辑、工具函数和样式
-tests/      Node.js 自动测试
-```
-
-完整说明见 [项目结构](docs/PROJECT_STRUCTURE.md)。
-
-## 打包
-
-可以生成本地测试包：
+使用 Windows PowerShell 打包，生成 `dist/bookmarkwall-<version>.zip`。
 
 ```powershell
 npm run package
 ```
 
-输出文件位于 `dist/bookmarkwall-<version>.zip`。建议不要把 `dist/`、本地调试目录和参考素材提交到 GitHub。发布前请参考 [Release Checklist](docs/RELEASE_CHECKLIST.md)。
+[开发文档](docs/DEVELOPMENT.md) · [项目结构](docs/PROJECT_STRUCTURE.md) · [测试说明](docs/TESTING.md) · [发布检查清单](docs/RELEASE_CHECKLIST.md)
 
-发行包只包含运行代码、必要图片和许可证。开发文档、展示截图、测试和源图标保留在仓库中。
+## 文档与贡献
 
-## 权限说明
+[文档索引](docs/README.md) · [版本记录](docs/RELEASE_NOTES.md) · [商店上架材料](docs/STORE_LISTING.md) · [贡献指南](CONTRIBUTING.md)
 
-BookmarkWall 申请的权限都用于本地书签整理和海报生成：
-
-- `bookmarks`：读取、移动、重命名和删除浏览器原生书签
-- `storage`：保存设置、截图缓存、AI 建议和本地状态
-- `tabs`：创建截图标签页、恢复原标签页、打开或切回主页面，并执行备用截图
-- `tabGroups`：把批量截图临时标签页收进折叠的“BookmarkWall 截图工作区”，减少标签栏干扰
-- `scripting`：截图前滚动页面到顶部，减少截到中间位置的概率
-- `<all_urls>`（`optional_host_permissions`）：访问用户书签对应网页并通过 `captureVisibleTab()` 生成截图或读取公开封面，按需请求
-
-更多说明见 [隐私与权限说明](docs/PRIVACY.md) 和 [商店上架材料草案](docs/STORE_LISTING.md)。
-
-## 隐私边界
-
-- 扩展不会把书签、截图缓存、设置或 API Key 上传到开发者服务器
-- 真实网页截图只在用户同意后生成，并保存到本地扩展存储
-- 网站图标默认在本地生成；开启“联网获取网站图标”后，会向 Google 网站图标服务发送书签域名，此开关独立于截图授权
-- AI 预整理默认关闭，只有用户主动配置并触发时才会发送必要书签信息
-- AI 请求默认只包含标题、域名、URL 路径、当前文件夹和可选目标文件夹列表；网页 meta description 与正文摘要只有在用户单独开启后才会读取并发送
-- AI 可分批处理当前范围的全部书签，结果按置信度预览；用户允许时可在确认应用阶段新建建议文件夹、移动书签和优化标题，整批操作可撤销
-- 用户可以随时导出书签备份、按最近缓存瘦身、清除截图缓存和清除 AI 推荐记录
-
-## 文档
-
-- [文档索引](docs/README.md)
-- [项目结构](docs/PROJECT_STRUCTURE.md)
-- [开发文档](docs/DEVELOPMENT.md)
-- [测试说明](docs/TESTING.md)
-- [隐私与权限说明](docs/PRIVACY.md)
-- [首次引导与截图授权说明](docs/ONBOARDING_AND_CONSENT.md)
-- [发布检查清单](docs/RELEASE_CHECKLIST.md)
-- [Release Notes](docs/RELEASE_NOTES.md)
-
-## 贡献
-
-欢迎提交 issue 和 pull request。开始之前建议先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，并至少运行：
-
-```bash
-npm run check
-npm test
-```
-
-由于这是浏览器扩展，涉及书签、截图、权限和可选 AI 数据发送，任何改动都应优先保证用户知情、可撤销、本地优先。
-
-## License
-
-本项目使用 [MIT License](LICENSE)。
+本项目采用 [MIT License](LICENSE)。
